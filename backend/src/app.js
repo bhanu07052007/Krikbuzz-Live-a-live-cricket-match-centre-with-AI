@@ -1,0 +1,45 @@
+import express from 'express';
+import cors from 'cors';
+import helmet from 'helmet';
+import { env } from './config/env.js';
+import healthRoutes from './routes/healthRoutes.js';
+import authRoutes from './routes/authRoutes.js';
+import { notFoundHandler, errorHandler } from './middleware/errorHandler.js';
+
+/**
+ * Creates and configures the Express application instance.
+ * Exporting the factory separately from server.js makes automated testing clean
+ * because Supertest can mount the app without opening a real TCP port.
+ */
+export function createApp() {
+  const app = express();
+
+  // Security headers
+  app.use(helmet());
+
+  // Cross-Origin Resource Sharing
+  app.use(
+    cors({
+      origin: env.CORS_ORIGIN,
+      credentials: true,
+    })
+  );
+
+  // Body parsing with a small payload limit to protect against oversized requests
+  app.use(express.json({ limit: '10kb' }));
+
+  // API Routes
+  app.use('/api/health', healthRoutes);
+  app.use('/api/auth', authRoutes);
+
+  // 404 handler for unknown routes
+  app.use(notFoundHandler);
+
+  // Centralized error handler (must be registered last)
+  app.use(errorHandler);
+
+  return app;
+}
+
+const app = createApp();
+export default app;
