@@ -53,6 +53,12 @@ const tossSchema = new mongoose.Schema(
 
 const matchSchema = new mongoose.Schema(
   {
+    slug: {
+      type: String,
+      trim: true,
+      lowercase: true,
+      maxlength: [60, 'Match slug cannot exceed 60 characters'],
+    },
     title: {
       type: String,
       required: [true, 'Match title is required'],
@@ -123,6 +129,15 @@ const matchSchema = new mongoose.Schema(
 
 // Fast listing of live/upcoming/completed matches ordered by most recent
 matchSchema.index({ status: 1, startTime: -1 });
+
+// Unique slug index for stable public match IDs such as "demo" (ignores docs without slug)
+matchSchema.index(
+  { slug: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { slug: { $type: 'string' } },
+  }
+);
 
 const Match = mongoose.model('Match', matchSchema);
 

@@ -14,6 +14,8 @@ export const env = {
   JWT_SECRET: process.env.JWT_SECRET || '',
   JWT_EXPIRES_IN: process.env.JWT_EXPIRES_IN || '7d',
   CORS_ORIGIN: process.env.CORS_ORIGIN || 'http://localhost:5173',
+  SIMULATOR_ENABLED: process.env.SIMULATOR_ENABLED !== 'false',
+  SIMULATOR_INTERVAL_MS: Math.max(500, Number(process.env.SIMULATOR_INTERVAL_MS) || 2500),
 };
 
 /**

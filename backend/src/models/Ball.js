@@ -24,6 +24,16 @@ const ballSchema = new mongoose.Schema(
       required: [true, 'Match reference is required'],
       index: true,
     },
+    matchId: {
+      type: String,
+      trim: true,
+      lowercase: true,
+      index: true,
+    },
+    seq: {
+      type: Number,
+      min: [1, 'Sequence number must be >= 1'],
+    },
     innings: {
       type: Number,
       required: [true, 'Innings number is required'],
@@ -39,6 +49,12 @@ const ballSchema = new mongoose.Schema(
       type: Number,
       required: [true, 'Ball number is required'],
       min: 1,
+    },
+    ballInOver: {
+      type: Number,
+      default: 1,
+      min: [0, 'Ball in over cannot be negative'],
+      max: [6, 'Legal ball in over cannot exceed 6'],
     },
     striker: {
       type: String,
@@ -61,6 +77,31 @@ const ballSchema = new mongoose.Schema(
       default: 0,
       min: [0, 'Runs cannot be negative'],
       max: [7, 'Runs off a single delivery cannot exceed 7'],
+    },
+    batterRuns: {
+      type: Number,
+      default: 0,
+      min: [0, 'Batter runs cannot be negative'],
+      max: [7, 'Batter runs off a single delivery cannot exceed 7'],
+    },
+    extraRuns: {
+      type: Number,
+      default: 0,
+      min: [0, 'Extra runs cannot be negative'],
+    },
+    totalRuns: {
+      type: Number,
+      default: 0,
+      min: [0, 'Total runs cannot be negative'],
+    },
+    extraType: {
+      type: String,
+      enum: ['none', 'wide', 'no-ball', 'bye', 'leg-bye', 'penalty'],
+      default: 'none',
+    },
+    isLegal: {
+      type: Boolean,
+      default: true,
     },
     extras: {
       type: extrasSchema,
@@ -97,6 +138,10 @@ const ballSchema = new mongoose.Schema(
       ref: 'User',
       default: null,
     },
+    timestamp: {
+      type: Date,
+      default: Date.now,
+    },
   },
   {
     timestamps: true,
@@ -107,6 +152,18 @@ const ballSchema = new mongoose.Schema(
 ballSchema.index(
   { match: 1, innings: 1, over: 1, ballNumber: 1 },
   { unique: true }
+);
+
+// Prevent duplicate sequence numbers per matchId and support fast ordered replay
+ballSchema.index(
+  { matchId: 1, seq: 1 },
+  {
+    unique: true,
+    partialFilterExpression: {
+      matchId: { $type: 'string' },
+      seq: { $type: 'number' },
+    },
+  }
 );
 
 // Fast reverse-chronological ball-by-ball commentary feed
