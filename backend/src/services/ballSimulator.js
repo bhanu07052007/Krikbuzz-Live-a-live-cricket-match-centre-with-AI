@@ -25,6 +25,97 @@ export const DEFAULT_OUTCOME_WEIGHTS = [
   { key: 'leg-bye', weight: 0.02 },
 ];
 
+/**
+ * Built-in probability presets for different match phases or styles.
+ * Each entry represents the relative weight for that outcome.
+ */
+export const OUTCOME_WEIGHT_PRESETS = {
+  balanced: DEFAULT_OUTCOME_WEIGHTS,
+  'high-scoring': [
+    { key: 'dot', weight: 0.18 },
+    { key: 'single', weight: 0.25 },
+    { key: 'double', weight: 0.12 },
+    { key: 'triple', weight: 0.02 },
+    { key: 'four', weight: 0.18 },
+    { key: 'six', weight: 0.12 },
+    { key: 'wicket', weight: 0.04 },
+    { key: 'wide', weight: 0.04 },
+    { key: 'no-ball', weight: 0.02 },
+    { key: 'bye', weight: 0.01 },
+    { key: 'leg-bye', weight: 0.02 },
+  ],
+  'bowling-friendly': [
+    { key: 'dot', weight: 0.4 },
+    { key: 'single', weight: 0.24 },
+    { key: 'double', weight: 0.07 },
+    { key: 'triple', weight: 0.01 },
+    { key: 'four', weight: 0.06 },
+    { key: 'six', weight: 0.02 },
+    { key: 'wicket', weight: 0.1 },
+    { key: 'wide', weight: 0.04 },
+    { key: 'no-ball', weight: 0.02 },
+    { key: 'bye', weight: 0.02 },
+    { key: 'leg-bye', weight: 0.02 },
+  ],
+};
+
+const VALID_OUTCOME_KEYS = new Set(DEFAULT_OUTCOME_WEIGHTS.map((item) => item.key));
+
+/**
+ * Validates and normalizes a probability weight table.
+ * Accepts either an array of `{ key, weight }` or a plain object `{ dot: 0.3, ... }`.
+ *
+ * @param {Array<{key: string, weight: number}> | Record<string, number>} input
+ * @returns {Array<{key: string, weight: number}>} Normalized weights summing to 1.0
+ */
+export function normalizeOutcomeWeights(input) {
+  const entries = Array.isArray(input)
+    ? input
+    : input && typeof input === 'object'
+      ? Object.entries(input).map(([key, weight]) => ({ key, weight }))
+      : null;
+
+  if (!entries || entries.length === 0) {
+    throw new Error('Outcome weights must be a non-empty array or object.');
+  }
+
+  let total = 0;
+  for (const item of entries) {
+    if (!item || !VALID_OUTCOME_KEYS.has(item.key)) {
+      throw new Error(`Invalid outcome key: "${item?.key}".`);
+    }
+    if (typeof item.weight !== 'number' || !Number.isFinite(item.weight) || item.weight < 0) {
+      throw new Error(`Invalid weight for outcome "${item.key}": must be a finite number >= 0.`);
+    }
+    total += item.weight;
+  }
+
+  if (total <= 0) {
+    throw new Error('Outcome weights must have a total weight greater than 0.');
+  }
+
+  return entries
+    .filter((item) => item.weight > 0)
+    .map((item) => ({ key: item.key, weight: item.weight / total }));
+}
+
+/**
+ * Loads simulator weights from an optional JSON environment variable or preset name.
+ */
+export function resolveConfiguredOutcomeWeights(rawValue = process.env.SIMULATOR_OUTCOME_WEIGHTS) {
+  if (!rawValue || typeof rawValue !== 'string' || !rawValue.trim()) {
+    return normalizeOutcomeWeights(DEFAULT_OUTCOME_WEIGHTS);
+  }
+
+  const trimmed = rawValue.trim();
+  if (OUTCOME_WEIGHT_PRESETS[trimmed]) {
+    return normalizeOutcomeWeights(OUTCOME_WEIGHT_PRESETS[trimmed]);
+  }
+
+  const parsed = JSON.parse(trimmed);
+  return normalizeOutcomeWeights(parsed);
+}
+
 const WICKET_TYPES = ['bowled', 'caught', 'lbw', 'run-out', 'stumped'];
 
 const TEAM_A_BATTERS = [
@@ -349,12 +440,40 @@ export class BallSimulator extends EventEmitter {
     this.matchId = options.matchId || DEMO_MATCH_ID;
     this.intervalMs = options.intervalMs || 2500;
     this.maxOversPerInnings = options.maxOversPerInnings || 20;
-    this.outcomeWeights = options.outcomeWeights || DEFAULT_OUTCOME_WEIGHTS;
+    this.outcomeWeights = options.outcomeWeights
+      ? normalizeOutcomeWeights(options.outcomeWeights)
+      : resolveConfiguredOutcomeWeights();
 
     this.timer = null;
     this.isRunning = false;
     this.isTicking = false;
     this.matchDoc = null;
+  }
+
+  /**
+   * Updates the simulator's probability distribution at runtime.
+   * Accepts a preset name (`"balanced"`, `"high-scoring"`, `"bowling-friendly"`),
+   * a plain `{ outcome: weight }` map, or an array of `{ key, weight }`.
+   */
+  setOutcomeWeights(weightsOrPreset) {
+    if (typeof weightsOrPreset === 'string') {
+      const preset = OUTCOME_WEIGHT_PRESETS[weightsOrPreset];
+      if (!preset) {
+        throw new Error(`Unknown outcome weight preset: "${weightsOrPreset}".`);
+      }
+      this.outcomeWeights = normalizeOutcomeWeights(preset);
+      return this.outcomeWeights;
+    }
+
+    this.outcomeWeights = normalizeOutcomeWeights(weightsOrPreset);
+    return this.outcomeWeights;
+  }
+
+  /**
+   * Returns a read-only snapshot of the active normalized probability distribution.
+   */
+  getOutcomeWeights() {
+    return this.outcomeWeights.map((item) => ({ ...item }));
   }
 
   /**

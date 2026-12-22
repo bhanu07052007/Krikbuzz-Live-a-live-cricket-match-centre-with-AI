@@ -24,6 +24,8 @@ import {
   BallSimulator,
   ensureDemoMatch,
   DEMO_MATCH_ID,
+  normalizeOutcomeWeights,
+  selectOutcome,
 } from '../src/services/ballSimulator.js';
 import { attachWebSocketServer } from '../src/services/wsServer.js';
 
@@ -246,6 +248,48 @@ describe('Krikbuzz Live - Day 2 Real-Time Engine & WebSocket Suite', () => {
       assert.ok(balls.length >= 2, `Expected >= 2 auto-generated balls, got ${balls.length}`);
       for (let i = 0; i < balls.length; i += 1) {
         assert.equal(balls[i].seq, i + 1);
+      }
+    });
+
+    it('supports configurable probability distributions, presets, and validation', () => {
+      const normalized = normalizeOutcomeWeights({ four: 2, six: 2 });
+      assert.equal(normalized.length, 2);
+      assert.equal(normalized[0].weight, 0.5);
+      assert.equal(normalized[1].weight, 0.5);
+
+      testSimulator.setOutcomeWeights('high-scoring');
+      const active = testSimulator.getOutcomeWeights();
+      const sum = active.reduce((acc, item) => acc + item.weight, 0);
+      assert.ok(Math.abs(sum - 1) < 1e-9);
+
+      // Deterministic random check selects expected outcome
+      assert.equal(selectOutcome(normalized, () => 0.1), 'four');
+      assert.equal(selectOutcome(normalized, () => 0.9), 'six');
+
+      assert.throws(() => normalizeOutcomeWeights({ invalidOutcome: 1 }), /Invalid outcome key/i);
+      assert.throws(() => normalizeOutcomeWeights({ dot: -1 }), /finite number >= 0/i);
+      assert.throws(() => normalizeOutcomeWeights({ dot: 0 }), /greater than 0/i);
+      assert.throws(() => testSimulator.setOutcomeWeights('unknown-preset'), /Unknown outcome weight preset/i);
+    });
+
+    it('rolls over innings cleanly when 10 wickets fall and maintains cricket invariants', async () => {
+      for (let i = 0; i < 11; i += 1) {
+        await testSimulator.generateAndPersistBall('wicket');
+      }
+
+      const balls = await Ball.find({ matchId: 'demo' }).sort({ seq: 1 }).lean();
+      assert.equal(balls.length, 11);
+      const innings1 = balls.filter((b) => b.innings === 1);
+      const innings2 = balls.filter((b) => b.innings === 2);
+
+      assert.equal(innings1.length, 10);
+      assert.equal(innings2.length, 1);
+      assert.equal(calculateScore(innings1).wickets, 10);
+      assert.equal(calculateScore(innings2).wickets, 1);
+
+      // Invariant: totalRuns === batterRuns + extraRuns for every persisted ball
+      for (const b of balls) {
+        assert.equal(b.totalRuns, b.batterRuns + b.extraRuns);
       }
     });
   });
