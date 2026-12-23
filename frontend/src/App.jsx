@@ -1,16 +1,35 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { computeInningsScore, getBallBadge } from './utils/score.js';
+import AuthBar from './components/AuthBar.jsx';
+import PredictionPanel from './components/PredictionPanel.jsx';
+import LeaderboardPanel from './components/LeaderboardPanel.jsx';
+import LiveChatPanel from './components/LiveChatPanel.jsx';
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || '';
 const DEFAULT_MATCH_ID = 'demo';
+const TOKEN_KEY = 'krikbuzz_auth_token';
+const USER_KEY = 'krikbuzz_auth_user';
 
-function getWebSocketUrl(matchId, since) {
+function loadStoredUser() {
+  try {
+    const raw = localStorage.getItem(USER_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function getWebSocketUrl(matchId, since, token) {
   const envWs = import.meta.env.VITE_WS_URL;
+  const query = new URLSearchParams({ matchId, since: String(since), channels: 'all' });
+  if (token) {
+    query.set('token', token);
+  }
   if (envWs) {
-    return `${envWs}?matchId=${encodeURIComponent(matchId)}&since=${since}`;
+    return `${envWs}?${query.toString()}`;
   }
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  return `${protocol}//${window.location.host}/ws?matchId=${encodeURIComponent(matchId)}&since=${since}`;
+  return `${protocol}//${window.location.host}/ws?${query.toString()}`;
 }
 
 export default function App() {
@@ -21,11 +40,187 @@ export default function App() {
   const [errorMessage, setErrorMessage] = useState('');
   const [loading, setLoading] = useState(true);
 
+  // Day 3 state: Auth, Prediction, Leaderboard, Live Chat
+  const [token, setToken] = useState(() => localStorage.getItem(TOKEN_KEY) || '');
+  const [user, setUser] = useState(loadStoredUser);
+  const [prediction, setPrediction] = useState(null);
+  const [myPrediction, setMyPrediction] = useState(null);
+  const [predictionError, setPredictionError] = useState('');
+  const [submittingPrediction, setSubmittingPrediction] = useState(false);
+  const [leaderboard, setLeaderboard] = useState([]);
+  const [leaderboardLoading, setLeaderboardLoading] = useState(true);
+  const [chatMessages, setChatMessages] = useState([]);
+  const [chatError, setChatError] = useState('');
+  const [sendingChat, setSendingChat] = useState(false);
+
   const lastSeqRef = useRef(0);
   const seenSeqsRef = useRef(new Set());
+  const seenChatIdsRef = useRef(new Set());
   const wsRef = useRef(null);
   const reconnectTimerRef = useRef(null);
   const reconnectAttemptRef = useRef(0);
+
+  const handleAuthSuccess = useCallback((newToken, newUser) => {
+    localStorage.setItem(TOKEN_KEY, newToken);
+    localStorage.setItem(USER_KEY, JSON.stringify(newUser));
+    setToken(newToken);
+    setUser(newUser);
+    setChatError('');
+    setPredictionError('');
+  }, []);
+
+  const handleLogout = useCallback(() => {
+    localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(USER_KEY);
+    setToken('');
+    setUser(null);
+    setMyPrediction(null);
+  }, []);
+
+  const fetchLeaderboard = useCallback(async () => {
+    try {
+      const res = await fetch(`${API_BASE}/api/leaderboard?limit=20`);
+      if (!res.ok) return;
+      const data = await res.json();
+      setLeaderboard(Array.isArray(data.leaderboard) ? data.leaderboard : []);
+    } catch {
+      // Non-fatal
+    } finally {
+      setLeaderboardLoading(false);
+    }
+  }, []);
+
+  // Load initial Day 3 data: prediction, leaderboard, chat history
+  useEffect(() => {
+    let active = true;
+    seenChatIdsRef.current = new Set();
+    setChatMessages([]);
+    setChatError('');
+    setPredictionError('');
+
+    async function loadDay3Data() {
+      try {
+        const [predRes, chatRes] = await Promise.all([
+          fetch(`${API_BASE}/api/matches/${encodeURIComponent(selectedMatchId)}/prediction`),
+          fetch(`${API_BASE}/api/matches/${encodeURIComponent(selectedMatchId)}/chat?limit=50`),
+        ]);
+
+        if (!active) return;
+
+        if (predRes.ok) {
+          const predData = await predRes.json();
+          setPrediction(predData.prediction || null);
+        }
+
+        if (chatRes.ok) {
+          const chatData = await chatRes.json();
+          const msgs = Array.isArray(chatData.messages) ? chatData.messages : [];
+          for (const m of msgs) seenChatIdsRef.current.add(m.id);
+          setChatMessages(msgs);
+        }
+      } catch {
+        // Non-fatal; scoreboard continues to operate
+      }
+    }
+
+    loadDay3Data();
+    fetchLeaderboard();
+
+    return () => {
+      active = false;
+    };
+  }, [selectedMatchId, fetchLeaderboard]);
+
+  // Load logged-in user's prediction for the active match
+  useEffect(() => {
+    if (!token) {
+      setMyPrediction(null);
+      return;
+    }
+    let active = true;
+    fetch(`${API_BASE}/api/matches/${encodeURIComponent(selectedMatchId)}/predictions/me`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (active && data) setMyPrediction(data.prediction || null);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [selectedMatchId, token]);
+
+  const handleSubmitPrediction = useCallback(
+    async (predictedWinner) => {
+      if (!token) return;
+      setSubmittingPrediction(true);
+      setPredictionError('');
+      try {
+        const res = await fetch(
+          `${API_BASE}/api/matches/${encodeURIComponent(selectedMatchId)}/predictions/user`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({ predictedWinner }),
+          }
+        );
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data?.error || 'Could not submit prediction');
+        }
+        setMyPrediction(data.prediction);
+        fetchLeaderboard();
+      } catch (err) {
+        setPredictionError(err.message || 'Could not submit prediction');
+      } finally {
+        setSubmittingPrediction(false);
+      }
+    },
+    [selectedMatchId, token, fetchLeaderboard]
+  );
+
+  const handleSendChat = useCallback(
+    async (text) => {
+      if (!token) {
+        setChatError('Please sign in to send messages.');
+        return false;
+      }
+      setSendingChat(true);
+      setChatError('');
+      try {
+        const res = await fetch(
+          `${API_BASE}/api/matches/${encodeURIComponent(selectedMatchId)}/chat`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({ message: text }),
+          }
+        );
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data?.error || 'Message could not be sent');
+        }
+        if (data.message && !seenChatIdsRef.current.has(data.message.id)) {
+          seenChatIdsRef.current.add(data.message.id);
+          setChatMessages((prev) => [...prev, data.message]);
+        }
+        return true;
+      } catch (err) {
+        setChatError(err.message || 'Message could not be sent');
+        return false;
+      } finally {
+        setSendingChat(false);
+      }
+    },
+    [selectedMatchId, token]
+  );
 
   // Fetch initial available matches from REST API
   useEffect(() => {
@@ -90,7 +285,7 @@ export default function App() {
       if (isUnmounted) return;
 
       const since = lastSeqRef.current;
-      const wsUrl = getWebSocketUrl(selectedMatchId, since);
+      const wsUrl = getWebSocketUrl(selectedMatchId, since, token);
       setConnectionStatus(reconnectAttemptRef.current > 0 ? 'reconnecting' : 'connecting');
 
       const ws = new WebSocket(wsUrl);
@@ -112,6 +307,16 @@ export default function App() {
           const payload = JSON.parse(event.data);
           if (payload.type === 'ball' && payload.ball) {
             appendBallIfNew({ ...payload.ball, seq: payload.seq ?? payload.ball.seq });
+          } else if (payload.type === 'prediction' && payload.prediction) {
+            setPrediction(payload.prediction);
+          } else if (payload.type === 'chat' && payload.message) {
+            const msg = payload.message;
+            if (msg.id && !seenChatIdsRef.current.has(msg.id)) {
+              seenChatIdsRef.current.add(msg.id);
+              setChatMessages((prev) => [...prev, msg]);
+            }
+          } else if (payload.type === 'chat_error') {
+            setChatError(payload.error || 'Chat message rejected.');
           } else if (payload.type === 'error') {
             setErrorMessage(payload.error || 'WebSocket error');
           }
@@ -146,7 +351,7 @@ export default function App() {
         wsRef.current = null;
       }
     };
-  }, [selectedMatchId]);
+  }, [selectedMatchId, token]);
 
   const currentMatch = useMemo(
     () => matches.find((m) => m.id === selectedMatchId) || null,
@@ -206,6 +411,11 @@ export default function App() {
             <span className="status-dot" />
             <span>{statusLabel}</span>
           </div>
+          <AuthBar
+            user={user}
+            onAuthSuccess={handleAuthSuccess}
+            onLogout={handleLogout}
+          />
         </div>
       </header>
 
@@ -302,7 +512,19 @@ export default function App() {
           </div>
         </section>
 
-        <section className="feed-card">
+        <div className="day3-grid">
+          <div className="day3-main">
+            <PredictionPanel
+              prediction={prediction}
+              currentMatch={currentMatch}
+              myPrediction={myPrediction}
+              isAuthenticated={Boolean(user && token)}
+              onSubmitPrediction={handleSubmitPrediction}
+              predictionError={predictionError}
+              submittingPrediction={submittingPrediction}
+            />
+
+            <section className="feed-card">
           <div className="feed-header">
             <h2>Ball-by-Ball Commentary</h2>
             <span className="feed-count">{balls.length} deliveries received</span>
@@ -351,6 +573,20 @@ export default function App() {
             </ul>
           )}
         </section>
+          </div>
+
+          <aside className="day3-side">
+            <LiveChatPanel
+              messages={chatMessages}
+              isAuthenticated={Boolean(user && token)}
+              onSendMessage={handleSendChat}
+              chatError={chatError}
+              sending={sendingChat}
+            />
+
+            <LeaderboardPanel entries={leaderboard} loading={leaderboardLoading} />
+          </aside>
+        </div>
       </main>
     </div>
   );

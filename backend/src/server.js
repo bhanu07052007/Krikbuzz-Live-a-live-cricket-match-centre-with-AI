@@ -13,6 +13,7 @@ async function startServer() {
 
     const server = http.createServer(app);
     const wsManager = attachWebSocketServer(server, ballSimulator);
+    app.locals.wsManager = wsManager;
 
     server.listen(env.PORT, async () => {
       console.log(`Krikbuzz Live API running on port ${env.PORT} (${env.NODE_ENV})`);

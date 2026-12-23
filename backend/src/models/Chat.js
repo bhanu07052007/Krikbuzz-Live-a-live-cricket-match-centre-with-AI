@@ -29,6 +29,22 @@ const chatSchema = new mongoose.Schema(
       ref: 'User',
       default: null,
     },
+    moderationStatus: {
+      type: String,
+      enum: ['approved', 'flagged', 'blocked'],
+      default: 'approved',
+    },
+    moderationReason: {
+      type: String,
+      trim: true,
+      default: '',
+      maxlength: 200,
+    },
+    moderationSource: {
+      type: String,
+      enum: ['rules', 'ai', 'fallback'],
+      default: 'rules',
+    },
   },
   {
     timestamps: true,

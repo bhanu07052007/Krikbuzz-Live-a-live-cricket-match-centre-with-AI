@@ -5,6 +5,9 @@ import { env } from './config/env.js';
 import healthRoutes from './routes/healthRoutes.js';
 import authRoutes from './routes/authRoutes.js';
 import matchRoutes from './routes/matchRoutes.js';
+import predictionRoutes from './routes/predictionRoutes.js';
+import leaderboardRoutes from './routes/leaderboardRoutes.js';
+import chatRoutes from './routes/chatRoutes.js';
 import { notFoundHandler, errorHandler } from './middleware/errorHandler.js';
 
 /**
@@ -33,6 +36,9 @@ export function createApp() {
   app.use('/api/health', healthRoutes);
   app.use('/api/auth', authRoutes);
   app.use('/api/matches', matchRoutes);
+  app.use('/api/matches', predictionRoutes);
+  app.use('/api/matches', chatRoutes);
+  app.use('/api/leaderboard', leaderboardRoutes);
 
   // 404 handler for unknown routes
   app.use(notFoundHandler);

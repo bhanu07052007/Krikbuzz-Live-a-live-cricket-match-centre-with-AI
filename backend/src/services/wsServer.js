@@ -1,6 +1,11 @@
 import { WebSocketServer, WebSocket } from 'ws';
+import jwt from 'jsonwebtoken';
 import Ball from '../models/Ball.js';
+import User from '../models/User.js';
+import { env } from '../config/env.js';
 import { resolveMatchByIdOrSlug } from '../controllers/matchController.js';
+import { computeLiveMatchPrediction } from '../controllers/predictionController.js';
+import { processIncomingChatMessage } from '../controllers/chatController.js';
 import { serializeBall } from './ballSimulator.js';
 
 // Protect the server from slow/stalled clients accumulating unbounded RAM buffers
@@ -69,7 +74,29 @@ function parseConnectionParams(requestUrl) {
     }
   }
 
-  return { matchId, since };
+  const token = url.searchParams.get('token') || '';
+  const rawChannels = (url.searchParams.get('channels') || '').toLowerCase();
+  const wantsPredictions =
+    rawChannels === 'all' || rawChannels.split(',').includes('prediction');
+
+  return { matchId, since, token, wantsPredictions };
+}
+
+/**
+ * Verifies an optional JWT token supplied on WebSocket connect.
+ * Returns the User doc if valid, or null if missing/invalid.
+ */
+async function authenticateSocketToken(token) {
+  if (!token || typeof token !== 'string') return null;
+  try {
+    const secret = process.env.JWT_SECRET || env.JWT_SECRET;
+    if (!secret) return null;
+    const decoded = jwt.verify(token, secret);
+    const user = await User.findById(decoded.sub).select('name email role').lean();
+    return user || null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -147,8 +174,76 @@ export function attachWebSocketServer(httpServer, simulator = null) {
     }
   }
 
+  /**
+   * Broadcasts an approved chat message to all clients subscribed to the match.
+   */
+  function broadcastChat(matchId, chatMessage) {
+    if (!matchId || !chatMessage) return;
+    const matchKey = matchId.toLowerCase();
+    const clients = matchClients.get(matchKey);
+    if (!clients || clients.size === 0) return;
+
+    const payload = {
+      type: 'chat',
+      matchId: matchKey,
+      message: chatMessage,
+    };
+
+    for (const client of clients) {
+      if (client.ws.readyState !== WebSocket.OPEN) {
+        removeClient(matchKey, client);
+        continue;
+      }
+      safeSend(client.ws, payload);
+    }
+  }
+
+  /**
+   * Broadcasts a live win-probability update to all clients subscribed to the match.
+   */
+  function broadcastPrediction(matchId, seq, prediction) {
+    if (!matchId || !prediction) return;
+    const matchKey = matchId.toLowerCase();
+    const clients = matchClients.get(matchKey);
+    if (!clients || clients.size === 0) return;
+
+    const payload = {
+      type: 'prediction',
+      matchId: matchKey,
+      seq,
+      prediction,
+    };
+
+    for (const client of clients) {
+      if (client.ws.readyState !== WebSocket.OPEN) {
+        removeClient(matchKey, client);
+        continue;
+      }
+      if (!client.wantsPredictions) {
+        continue;
+      }
+      safeSend(client.ws, payload);
+    }
+  }
+
   // Subscribe to simulator events if provided
-  const onSimulatorBall = (ball) => broadcastBall(ball);
+  const onSimulatorBall = (ball) => {
+    broadcastBall(ball);
+
+    // Compute and broadcast updated win probability asynchronously
+    if (ball?.matchId) {
+      resolveMatchByIdOrSlug(ball.matchId)
+        .then((match) => (match ? computeLiveMatchPrediction(match) : null))
+        .then((prediction) => {
+          if (prediction) {
+            broadcastPrediction(ball.matchId, ball.seq, prediction);
+          }
+        })
+        .catch(() => {
+          // Never break live ball broadcast if prediction computation encounters an error
+        });
+    }
+  };
   if (simulator) {
     simulator.on('ball', onSimulatorBall);
   }
@@ -166,7 +261,7 @@ export function attachWebSocketServer(httpServer, simulator = null) {
       return;
     }
 
-    const { matchId, since } = params;
+    const { matchId, since, token, wantsPredictions } = params;
     let clientKey = matchId;
     const client = {
       ws,
@@ -174,6 +269,9 @@ export function attachWebSocketServer(httpServer, simulator = null) {
       state: 'replaying',
       lastSentSeq: since,
       buffer: [],
+      user: null,
+      matchDoc: null,
+      wantsPredictions,
     };
 
     // STEP 1: Subscribe BEFORE reading MongoDB so no live balls can slip between query & subscribe
@@ -188,14 +286,76 @@ export function attachWebSocketServer(httpServer, simulator = null) {
       cleanup();
     });
 
+    // Handle incoming client messages (e.g. live chat)
+    ws.on('message', async (rawData) => {
+      try {
+        const text = rawData.toString('utf8');
+        if (text.length > 4096) {
+          safeSend(ws, { type: 'chat_error', error: 'Message payload too large.' });
+          return;
+        }
+        const incoming = JSON.parse(text);
+        if (incoming?.type !== 'chat') {
+          return;
+        }
+
+        if (!client.user) {
+          safeSend(ws, {
+            type: 'chat_error',
+            code: 'UNAUTHORIZED',
+            error: 'Authentication required to send chat messages.',
+          });
+          return;
+        }
+
+        if (!client.matchDoc) {
+          safeSend(ws, {
+            type: 'chat_error',
+            code: 'MATCH_NOT_READY',
+            error: 'Match room is still initializing. Please try again.',
+          });
+          return;
+        }
+
+        const result = await processIncomingChatMessage({
+          match: client.matchDoc,
+          user: client.user,
+          rawMessage: incoming.text ?? incoming.message,
+        });
+
+        if (!result.ok) {
+          safeSend(ws, {
+            type: 'chat_error',
+            code: result.code,
+            error: result.error,
+          });
+          return;
+        }
+
+        broadcastChat(clientKey, result.message);
+      } catch {
+        safeSend(ws, {
+          type: 'chat_error',
+          code: 'INVALID_PAYLOAD',
+          error: 'Invalid WebSocket message format.',
+        });
+      }
+    });
+
     try {
-      const match = await resolveMatchByIdOrSlug(matchId);
+      const [match, authedUser] = await Promise.all([
+        resolveMatchByIdOrSlug(matchId),
+        authenticateSocketToken(token),
+      ]);
       if (!match) {
         cleanup();
         safeSend(ws, { type: 'error', error: `Match not found: "${matchId}".` });
         ws.close(1008, 'Match not found');
         return;
       }
+
+      client.matchDoc = match;
+      client.user = authedUser;
 
       const canonicalKey = (match.slug || String(match._id)).toLowerCase();
       if (canonicalKey !== clientKey) {
@@ -290,6 +450,8 @@ export function attachWebSocketServer(httpServer, simulator = null) {
   return {
     wss,
     broadcastBall,
+    broadcastChat,
+    broadcastPrediction,
     getClientCount(matchId) {
       if (!matchId) {
         let total = 0;
