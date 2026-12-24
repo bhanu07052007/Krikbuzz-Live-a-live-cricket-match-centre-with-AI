@@ -4,6 +4,7 @@ import AuthBar from './components/AuthBar.jsx';
 import PredictionPanel from './components/PredictionPanel.jsx';
 import LeaderboardPanel from './components/LeaderboardPanel.jsx';
 import LiveChatPanel from './components/LiveChatPanel.jsx';
+import AskMatchPanel from './components/AskMatchPanel.jsx';
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || '';
 const DEFAULT_MATCH_ID = 'demo';
@@ -44,6 +45,7 @@ export default function App() {
   const [token, setToken] = useState(() => localStorage.getItem(TOKEN_KEY) || '');
   const [user, setUser] = useState(loadStoredUser);
   const [prediction, setPrediction] = useState(null);
+  const [predictionHistory, setPredictionHistory] = useState([]);
   const [myPrediction, setMyPrediction] = useState(null);
   const [predictionError, setPredictionError] = useState('');
   const [submittingPrediction, setSubmittingPrediction] = useState(false);
@@ -110,6 +112,7 @@ export default function App() {
         if (predRes.ok) {
           const predData = await predRes.json();
           setPrediction(predData.prediction || null);
+          setPredictionHistory(Array.isArray(predData.history) ? predData.history : []);
         }
 
         if (chatRes.ok) {
@@ -307,6 +310,19 @@ export default function App() {
           const payload = JSON.parse(event.data);
           if (payload.type === 'ball' && payload.ball) {
             appendBallIfNew({ ...payload.ball, seq: payload.seq ?? payload.ball.seq });
+          } else if (payload.type === 'commentary' && typeof payload.seq === 'number') {
+            setBalls((prev) =>
+              prev.map((b) =>
+                b.seq === payload.seq
+                  ? {
+                      ...b,
+                      aiCommentary: payload.commentary,
+                      commentarySource: payload.commentarySource || 'ai',
+                      commentaryGeneratedAt: payload.generatedAt || new Date().toISOString(),
+                    }
+                  : b
+              )
+            );
           } else if (payload.type === 'prediction' && payload.prediction) {
             setPrediction(payload.prediction);
           } else if (payload.type === 'chat' && payload.message) {
@@ -466,12 +482,28 @@ export default function App() {
                 <span className="stat-value">{score.runRate}</span>
               </div>
               <div className="stat-box">
-                <span className="stat-label">EXTRAS</span>
-                <span className="stat-value">{score.extras}</span>
+                <span className="stat-label">
+                  {prediction?.requiredRunRate !== null && prediction?.requiredRunRate !== undefined
+                    ? 'REQ RATE'
+                    : 'EXTRAS'}
+                </span>
+                <span className="stat-value">
+                  {prediction?.requiredRunRate !== null && prediction?.requiredRunRate !== undefined
+                    ? Number(prediction.requiredRunRate).toFixed(2)
+                    : score.extras}
+                </span>
               </div>
               <div className="stat-box">
-                <span className="stat-label">LAST SEQ</span>
-                <span className="stat-value">#{lastSeqRef.current}</span>
+                <span className="stat-label">
+                  {prediction?.target !== null && prediction?.target !== undefined
+                    ? 'TARGET'
+                    : 'LAST SEQ'}
+                </span>
+                <span className="stat-value">
+                  {prediction?.target !== null && prediction?.target !== undefined
+                    ? prediction.target
+                    : `#${lastSeqRef.current}`}
+                </span>
               </div>
             </div>
           </div>
@@ -516,12 +548,18 @@ export default function App() {
           <div className="day3-main">
             <PredictionPanel
               prediction={prediction}
+              history={predictionHistory}
               currentMatch={currentMatch}
               myPrediction={myPrediction}
               isAuthenticated={Boolean(user && token)}
               onSubmitPrediction={handleSubmitPrediction}
               predictionError={predictionError}
               submittingPrediction={submittingPrediction}
+            />
+
+            <AskMatchPanel
+              matchId={selectedMatchId}
+              matchTitle={currentMatch?.title}
             />
 
             <section className="feed-card">
@@ -549,8 +587,15 @@ export default function App() {
                       <span className={`chip chip-${badge.variant}`}>{badge.label}</span>
                     </div>
                     <div className="ball-body">
-                      <p className="ball-commentary">{ball.commentary}</p>
+                      <p className="ball-commentary">
+                        {ball.aiCommentary || ball.commentary}
+                      </p>
                       <div className="ball-meta">
+                        {ball.aiCommentary && (
+                          <span className={`ai-badge ai-badge-${ball.commentarySource || 'ai'}`}>
+                            {ball.commentarySource === 'ai' ? 'AI' : 'CONTEXT'}
+                          </span>
+                        )}
                         <span>Seq #{ball.seq}</span>
                         <span>•</span>
                         <span>

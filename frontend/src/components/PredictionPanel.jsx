@@ -6,6 +6,7 @@ import React from 'react';
  */
 export default function PredictionPanel({
   prediction,
+  history = [],
   currentMatch,
   myPrediction,
   isAuthenticated,
@@ -109,6 +110,22 @@ export default function PredictionPanel({
             </div>
           )}
         </div>
+
+        {Array.isArray(history) && history.length > 0 && (
+          <div className="pred-history">
+            <span className="pick-title">Recent Probability Trend</span>
+            <div className="pred-history-list">
+              {history.slice(-6).map((item, idx) => (
+                <div key={item._id || idx} className="pred-history-item">
+                  <span className="pred-h-over">Ov {item.over ?? 0}</span>
+                  <span className="pred-h-val">
+                    {teamAShort} {Number(item.teamAWinProb ?? 50).toFixed(0)}%
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
     </section>
   );

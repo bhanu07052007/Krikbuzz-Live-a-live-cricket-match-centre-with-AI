@@ -122,6 +122,21 @@ const ballSchema = new mongoose.Schema(
       trim: true,
       maxlength: [500, 'Commentary cannot exceed 500 characters'],
     },
+    aiCommentary: {
+      type: String,
+      trim: true,
+      default: '',
+      maxlength: [600, 'AI commentary cannot exceed 600 characters'],
+    },
+    commentarySource: {
+      type: String,
+      enum: ['simulator', 'ai', 'fallback'],
+      default: 'simulator',
+    },
+    commentaryGeneratedAt: {
+      type: Date,
+      default: null,
+    },
     totalScoreAfterBall: {
       type: Number,
       required: true,

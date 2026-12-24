@@ -8,6 +8,7 @@ import matchRoutes from './routes/matchRoutes.js';
 import predictionRoutes from './routes/predictionRoutes.js';
 import leaderboardRoutes from './routes/leaderboardRoutes.js';
 import chatRoutes from './routes/chatRoutes.js';
+import askRoutes from './routes/askRoutes.js';
 import { notFoundHandler, errorHandler } from './middleware/errorHandler.js';
 
 /**
@@ -38,6 +39,7 @@ export function createApp() {
   app.use('/api/matches', matchRoutes);
   app.use('/api/matches', predictionRoutes);
   app.use('/api/matches', chatRoutes);
+  app.use('/api/matches', askRoutes);
   app.use('/api/leaderboard', leaderboardRoutes);
 
   // 404 handler for unknown routes

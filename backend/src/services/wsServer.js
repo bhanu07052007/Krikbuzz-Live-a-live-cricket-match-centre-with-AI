@@ -7,6 +7,7 @@ import { resolveMatchByIdOrSlug } from '../controllers/matchController.js';
 import { computeLiveMatchPrediction } from '../controllers/predictionController.js';
 import { processIncomingChatMessage } from '../controllers/chatController.js';
 import { serializeBall } from './ballSimulator.js';
+import { generateAndPersistBallCommentary } from './aiCommentary.js';
 
 // Protect the server from slow/stalled clients accumulating unbounded RAM buffers
 const MAX_BUFFERED_BYTES = 1 * 1024 * 1024; // 1 MB
@@ -76,10 +77,13 @@ function parseConnectionParams(requestUrl) {
 
   const token = url.searchParams.get('token') || '';
   const rawChannels = (url.searchParams.get('channels') || '').toLowerCase();
+  const channelList = rawChannels.split(',').map((c) => c.trim()).filter(Boolean);
   const wantsPredictions =
-    rawChannels === 'all' || rawChannels.split(',').includes('prediction');
+    rawChannels === 'all' || channelList.includes('prediction');
+  const wantsCommentary =
+    rawChannels === 'all' || channelList.includes('commentary');
 
-  return { matchId, since, token, wantsPredictions };
+  return { matchId, since, token, wantsPredictions, wantsCommentary };
 }
 
 /**
@@ -226,21 +230,70 @@ export function attachWebSocketServer(httpServer, simulator = null) {
     }
   }
 
+  /**
+   * Broadcasts asynchronously generated AI commentary linked to a specific ball `seq`.
+   */
+  function broadcastCommentary(matchId, commentaryPayload) {
+    if (!matchId || !commentaryPayload) return;
+    const matchKey = matchId.toLowerCase();
+    const clients = matchClients.get(matchKey);
+    if (!clients || clients.size === 0) return;
+
+    const payload = {
+      type: 'commentary',
+      matchId: matchKey,
+      seq: commentaryPayload.seq,
+      ballId: commentaryPayload.ballId,
+      commentary: commentaryPayload.commentary,
+      commentarySource: commentaryPayload.commentarySource,
+      generatedAt: commentaryPayload.generatedAt,
+    };
+
+    for (const client of clients) {
+      if (client.ws.readyState !== WebSocket.OPEN) {
+        removeClient(matchKey, client);
+        continue;
+      }
+      if (!client.wantsCommentary) {
+        continue;
+      }
+      safeSend(client.ws, payload);
+    }
+  }
+
   // Subscribe to simulator events if provided
   const onSimulatorBall = (ball) => {
     broadcastBall(ball);
 
-    // Compute and broadcast updated win probability asynchronously
+    // Compute prediction and generate AI commentary asynchronously
+    // so live scoreboard updates are never delayed.
     if (ball?.matchId) {
       resolveMatchByIdOrSlug(ball.matchId)
-        .then((match) => (match ? computeLiveMatchPrediction(match) : null))
-        .then((prediction) => {
-          if (prediction) {
-            broadcastPrediction(ball.matchId, ball.seq, prediction);
-          }
+        .then((match) => {
+          if (!match) return;
+
+          computeLiveMatchPrediction(match)
+            .then((prediction) => {
+              if (prediction) {
+                broadcastPrediction(ball.matchId, ball.seq, prediction);
+              }
+            })
+            .catch(() => {
+              // Never break live ball broadcast on prediction error
+            });
+
+          generateAndPersistBallCommentary(match, ball)
+            .then((commentaryResult) => {
+              if (commentaryResult) {
+                broadcastCommentary(ball.matchId, commentaryResult);
+              }
+            })
+            .catch(() => {
+              // Never break live ball broadcast on commentary error
+            });
         })
         .catch(() => {
-          // Never break live ball broadcast if prediction computation encounters an error
+          // Never break live ball broadcast on match lookup error
         });
     }
   };
@@ -261,7 +314,7 @@ export function attachWebSocketServer(httpServer, simulator = null) {
       return;
     }
 
-    const { matchId, since, token, wantsPredictions } = params;
+    const { matchId, since, token, wantsPredictions, wantsCommentary } = params;
     let clientKey = matchId;
     const client = {
       ws,
@@ -272,6 +325,7 @@ export function attachWebSocketServer(httpServer, simulator = null) {
       user: null,
       matchDoc: null,
       wantsPredictions,
+      wantsCommentary,
     };
 
     // STEP 1: Subscribe BEFORE reading MongoDB so no live balls can slip between query & subscribe
@@ -452,6 +506,7 @@ export function attachWebSocketServer(httpServer, simulator = null) {
     broadcastBall,
     broadcastChat,
     broadcastPrediction,
+    broadcastCommentary,
     getClientCount(matchId) {
       if (!matchId) {
         let total = 0;
