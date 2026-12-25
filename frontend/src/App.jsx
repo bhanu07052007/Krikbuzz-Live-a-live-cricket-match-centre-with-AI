@@ -58,6 +58,7 @@ export default function App() {
   const lastSeqRef = useRef(0);
   const seenSeqsRef = useRef(new Set());
   const seenChatIdsRef = useRef(new Set());
+  const activeMatchRef = useRef(selectedMatchId);
   const wsRef = useRef(null);
   const reconnectTimerRef = useRef(null);
   const reconnectAttemptRef = useRef(0);
@@ -240,8 +241,10 @@ export default function App() {
 
         const list = Array.isArray(data.matches) ? data.matches : [];
         setMatches(list);
-        if (list.length > 0 && !list.some((m) => m.id === selectedMatchId)) {
-          setSelectedMatchId(list[0].id);
+        if (list.length > 0) {
+          setSelectedMatchId((prev) =>
+            list.some((m) => m.id === prev) ? prev : list[0].id
+          );
         }
         setErrorMessage('');
       } catch (err) {
@@ -256,16 +259,21 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [selectedMatchId]);
+  }, []);
 
   // Manage WebSocket connection + auto-reconnect + missed-ball replay
   useEffect(() => {
     let isUnmounted = false;
 
-    // Reset state when switching matches
-    lastSeqRef.current = 0;
-    seenSeqsRef.current = new Set();
-    setBalls([]);
+    // Only reset ball history when switching to a different match.
+    // Token changes (login/logout) reconnect from lastSeqRef.current without wiping live state.
+    if (activeMatchRef.current !== selectedMatchId) {
+      activeMatchRef.current = selectedMatchId;
+      lastSeqRef.current = 0;
+      seenSeqsRef.current = new Set();
+      reconnectAttemptRef.current = 0;
+      setBalls([]);
+    }
     setConnectionStatus('connecting');
 
     function appendBallIfNew(incomingBall) {
@@ -324,7 +332,27 @@ export default function App() {
               )
             );
           } else if (payload.type === 'prediction' && payload.prediction) {
-            setPrediction(payload.prediction);
+            const nextPred = payload.prediction;
+            setPrediction(nextPred);
+            setPredictionHistory((prev) => {
+              const entry = {
+                innings: nextPred.innings,
+                over: nextPred.over,
+                teamAWinProb: nextPred.teamAWinProb,
+                teamBWinProb: nextPred.teamBWinProb,
+                projectedScore: nextPred.projectedScore,
+                summary: nextPred.summary,
+              };
+              const idx = prev.findIndex(
+                (p) => p.innings === entry.innings && p.over === entry.over
+              );
+              if (idx >= 0) {
+                const updated = [...prev];
+                updated[idx] = { ...updated[idx], ...entry };
+                return updated;
+              }
+              return [...prev, entry].slice(-12);
+            });
           } else if (payload.type === 'chat' && payload.message) {
             const msg = payload.message;
             if (msg.id && !seenChatIdsRef.current.has(msg.id)) {

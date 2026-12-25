@@ -444,6 +444,7 @@ body {
 
 @media (max-width: 640px) {
   .topbar {
+    flex-wrap: wrap;
     padding: 0.85rem 1rem;
   }
 

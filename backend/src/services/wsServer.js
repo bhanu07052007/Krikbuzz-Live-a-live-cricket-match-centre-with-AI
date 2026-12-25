@@ -1,6 +1,7 @@
 import { WebSocketServer, WebSocket } from 'ws';
 import jwt from 'jsonwebtoken';
 import Ball from '../models/Ball.js';
+import Prediction from '../models/Prediction.js';
 import User from '../models/User.js';
 import { env } from '../config/env.js';
 import { resolveMatchByIdOrSlug } from '../controllers/matchController.js';
@@ -273,10 +274,32 @@ export function attachWebSocketServer(httpServer, simulator = null) {
           if (!match) return;
 
           computeLiveMatchPrediction(match)
-            .then((prediction) => {
-              if (prediction) {
-                broadcastPrediction(ball.matchId, ball.seq, prediction);
+            .then(async (prediction) => {
+              if (!prediction) return;
+              // Persist one up-to-date snapshot per (match, innings, over) for probability trend history
+              try {
+                await Prediction.findOneAndUpdate(
+                  {
+                    match: match._id,
+                    innings: prediction.innings,
+                    over: prediction.over,
+                  },
+                  {
+                    $set: {
+                      ball: ball.id || null,
+                      teamAWinProb: prediction.teamAWinProb,
+                      teamBWinProb: prediction.teamBWinProb,
+                      projectedScore: prediction.projectedScore ?? null,
+                      summary: String(prediction.summary || '').slice(0, 400),
+                      modelVersion: prediction.modelVersion || 'v1',
+                    },
+                  },
+                  { upsert: true }
+                );
+              } catch {
+                // Never break live prediction broadcast on snapshot persistence error
               }
+              broadcastPrediction(ball.matchId, ball.seq, prediction);
             })
             .catch(() => {
               // Never break live ball broadcast on prediction error

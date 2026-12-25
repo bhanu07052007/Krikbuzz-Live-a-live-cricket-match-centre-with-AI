@@ -15,7 +15,7 @@ export const env = {
   JWT_EXPIRES_IN: process.env.JWT_EXPIRES_IN || '7d',
   CORS_ORIGIN: process.env.CORS_ORIGIN || 'http://localhost:5173',
   SIMULATOR_ENABLED: process.env.SIMULATOR_ENABLED !== 'false',
-  SIMULATOR_INTERVAL_MS: Math.max(500, Number(process.env.SIMULATOR_INTERVAL_MS) || 2500),
+  SIMULATOR_INTERVAL_MS: Math.max(500, Number(process.env.SIMULATOR_INTERVAL_MS) || 3000),
   LLM_API_KEY: process.env.LLM_API_KEY || process.env.OPENAI_API_KEY || '',
   LLM_API_URL:
     process.env.LLM_API_URL || 'https://api.openai.com/v1/chat/completions',

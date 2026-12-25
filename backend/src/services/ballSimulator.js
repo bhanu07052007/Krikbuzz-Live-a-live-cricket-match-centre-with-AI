@@ -441,7 +441,7 @@ export class BallSimulator extends EventEmitter {
   constructor(options = {}) {
     super();
     this.matchId = options.matchId || DEMO_MATCH_ID;
-    this.intervalMs = options.intervalMs || 2500;
+    this.intervalMs = options.intervalMs || 3000;
     this.maxOversPerInnings = options.maxOversPerInnings || 20;
     this.outcomeWeights = options.outcomeWeights
       ? normalizeOutcomeWeights(options.outcomeWeights)
@@ -696,5 +696,5 @@ export class BallSimulator extends EventEmitter {
 
 export const ballSimulator = new BallSimulator({
   matchId: DEMO_MATCH_ID,
-  intervalMs: Math.max(500, Number(process.env.SIMULATOR_INTERVAL_MS) || 2500),
+  intervalMs: Math.max(500, Number(process.env.SIMULATOR_INTERVAL_MS) || 3000),
 });

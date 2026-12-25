@@ -68,7 +68,7 @@ import { BallSimulator } from './services/ballSimulator.js';
 
 const simulator = new BallSimulator({
   matchId: 'demo',
-  intervalMs: 2500,
+  intervalMs: 3000,
   maxOversPerInnings: 20,
   outcomeWeights: {
     dot: 0.25,
