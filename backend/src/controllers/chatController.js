@@ -138,7 +138,7 @@ export const postMatchChat = asyncHandler(async (req, res) => {
   const result = await processIncomingChatMessage({
     match,
     user: req.user,
-    rawMessage: req.body?.message,
+    rawMessage: req.body?.text ?? req.body?.message,
   });
 
   if (!result.ok) {

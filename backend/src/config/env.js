@@ -16,10 +16,36 @@ export const env = {
   CORS_ORIGIN: process.env.CORS_ORIGIN || 'http://localhost:5173',
   SIMULATOR_ENABLED: process.env.SIMULATOR_ENABLED !== 'false',
   SIMULATOR_INTERVAL_MS: Math.max(500, Number(process.env.SIMULATOR_INTERVAL_MS) || 3000),
+  DEMO_AUTO_CYCLE: process.env.DEMO_AUTO_CYCLE !== 'false',
+  DEMO_CYCLE_COOLDOWN_MS: Math.max(
+    1000,
+    Number(process.env.DEMO_CYCLE_COOLDOWN_MS) || 10_000
+  ),
   LLM_API_KEY: process.env.LLM_API_KEY || process.env.OPENAI_API_KEY || '',
   LLM_API_URL:
     process.env.LLM_API_URL || 'https://api.openai.com/v1/chat/completions',
   LLM_MODEL: process.env.LLM_MODEL || 'gpt-4o-mini',
+  LLM_TIMEOUT_MS: Math.max(1000, Number(process.env.LLM_TIMEOUT_MS) || 8000),
+  LLM_COMMENTARY_ENABLED: process.env.LLM_COMMENTARY_ENABLED !== 'false',
+  LLM_ASK_ENABLED: process.env.LLM_ASK_ENABLED !== 'false',
+  LLM_MODERATION_ENABLED: process.env.LLM_MODERATION_ENABLED !== 'false',
+  LLM_COMMENTARY_EVENTS_ONLY: process.env.LLM_COMMENTARY_EVENTS_ONLY === 'true',
+  LLM_COMMENTARY_CONCURRENCY: Math.max(
+    1,
+    Number(process.env.LLM_COMMENTARY_CONCURRENCY) || 2
+  ),
+  LLM_COMMENTARY_MAX_QUEUE: Math.max(
+    5,
+    Number(process.env.LLM_COMMENTARY_MAX_QUEUE) || 50
+  ),
+  LLM_CIRCUIT_BREAKER_THRESHOLD: Math.max(
+    1,
+    Number(process.env.LLM_CIRCUIT_BREAKER_THRESHOLD) || 3
+  ),
+  LLM_CIRCUIT_BREAKER_COOLDOWN_MS: Math.max(
+    1000,
+    Number(process.env.LLM_CIRCUIT_BREAKER_COOLDOWN_MS) || 60_000
+  ),
 };
 
 /**

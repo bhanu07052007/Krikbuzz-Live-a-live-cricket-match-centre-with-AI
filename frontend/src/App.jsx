@@ -6,7 +6,7 @@ import LeaderboardPanel from './components/LeaderboardPanel.jsx';
 import LiveChatPanel from './components/LiveChatPanel.jsx';
 import AskMatchPanel from './components/AskMatchPanel.jsx';
 
-const API_BASE = import.meta.env.VITE_API_BASE_URL || '';
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '');
 const DEFAULT_MATCH_ID = 'demo';
 const TOKEN_KEY = 'krikbuzz_auth_token';
 const USER_KEY = 'krikbuzz_auth_user';
@@ -21,7 +21,7 @@ function loadStoredUser() {
 }
 
 function getWebSocketUrl(matchId, since, token) {
-  const envWs = import.meta.env.VITE_WS_URL;
+  const envWs = (import.meta.env.VITE_WS_URL || '').replace(/\/+$/, '');
   const query = new URLSearchParams({ matchId, since: String(since), channels: 'all' });
   if (token) {
     query.set('token', token);
@@ -54,6 +54,7 @@ export default function App() {
   const [chatMessages, setChatMessages] = useState([]);
   const [chatError, setChatError] = useState('');
   const [sendingChat, setSendingChat] = useState(false);
+  const [completedInfo, setCompletedInfo] = useState(null);
 
   const lastSeqRef = useRef(0);
   const seenSeqsRef = useRef(new Set());
@@ -79,6 +80,14 @@ export default function App() {
     setUser(null);
     setMyPrediction(null);
   }, []);
+
+  const handleSessionExpired = useCallback(
+    (message = 'Your session expired. Please sign in again.') => {
+      handleLogout();
+      setErrorMessage(message);
+    },
+    [handleLogout]
+  );
 
   const fetchLeaderboard = useCallback(async () => {
     try {
@@ -145,7 +154,13 @@ export default function App() {
     fetch(`${API_BASE}/api/matches/${encodeURIComponent(selectedMatchId)}/predictions/me`, {
       headers: { Authorization: `Bearer ${token}` },
     })
-      .then((res) => (res.ok ? res.json() : null))
+      .then((res) => {
+        if (res.status === 401) {
+          if (active) handleSessionExpired();
+          return null;
+        }
+        return res.ok ? res.json() : null;
+      })
       .then((data) => {
         if (active && data) setMyPrediction(data.prediction || null);
       })
@@ -153,7 +168,7 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [selectedMatchId, token]);
+  }, [selectedMatchId, token, handleSessionExpired]);
 
   const handleSubmitPrediction = useCallback(
     async (predictedWinner) => {
@@ -173,6 +188,10 @@ export default function App() {
           }
         );
         const data = await res.json();
+        if (res.status === 401) {
+          handleSessionExpired('Your session expired. Please sign in again to predict.');
+          return;
+        }
         if (!res.ok) {
           throw new Error(data?.error || 'Could not submit prediction');
         }
@@ -184,7 +203,7 @@ export default function App() {
         setSubmittingPrediction(false);
       }
     },
-    [selectedMatchId, token, fetchLeaderboard]
+    [selectedMatchId, token, fetchLeaderboard, handleSessionExpired]
   );
 
   const handleSendChat = useCallback(
@@ -208,6 +227,10 @@ export default function App() {
           }
         );
         const data = await res.json();
+        if (res.status === 401) {
+          handleSessionExpired('Your session expired. Please sign in again to chat.');
+          return false;
+        }
         if (!res.ok) {
           throw new Error(data?.error || 'Message could not be sent');
         }
@@ -223,7 +246,7 @@ export default function App() {
         setSendingChat(false);
       }
     },
-    [selectedMatchId, token]
+    [selectedMatchId, token, handleSessionExpired]
   );
 
   // Fetch initial available matches from REST API
@@ -273,6 +296,7 @@ export default function App() {
       seenSeqsRef.current = new Set();
       reconnectAttemptRef.current = 0;
       setBalls([]);
+      setCompletedInfo(null);
     }
     setConnectionStatus('connecting');
 
@@ -334,6 +358,14 @@ export default function App() {
           } else if (payload.type === 'prediction' && payload.prediction) {
             const nextPred = payload.prediction;
             setPrediction(nextPred);
+            if (nextPred.isMatchComplete || nextPred.matchStatus === 'completed') {
+              setCompletedInfo({
+                isMatchComplete: true,
+                winnerTeam: nextPred.winnerTeam || null,
+                winnerName: nextPred.winnerName || null,
+                resultSummary: nextPred.resultSummary || '',
+              });
+            }
             setPredictionHistory((prev) => {
               const entry = {
                 innings: nextPred.innings,
@@ -353,6 +385,33 @@ export default function App() {
               }
               return [...prev, entry].slice(-12);
             });
+          } else if (payload.type === 'demo_cycle_started') {
+            setCompletedInfo(null);
+            setBalls([]);
+            setPrediction(null);
+            setPredictionHistory([]);
+            seenSeqsRef.current = new Set();
+            setMatches((prev) =>
+              prev.map((m) =>
+                m.id === selectedMatchId
+                  ? { ...m, status: 'live', resultSummary: '', currentInnings: 1 }
+                  : m
+              )
+            );
+          } else if (payload.type === 'match_completed') {
+            setCompletedInfo({
+              isMatchComplete: true,
+              winnerTeam: payload.winnerTeam || null,
+              winnerName: payload.winnerName || null,
+              resultSummary: payload.resultSummary || '',
+            });
+            setMatches((prev) =>
+              prev.map((m) =>
+                m.id === selectedMatchId
+                  ? { ...m, status: 'completed', resultSummary: payload.resultSummary || m.resultSummary }
+                  : m
+              )
+            );
           } else if (payload.type === 'chat' && payload.message) {
             const msg = payload.message;
             if (msg.id && !seenChatIdsRef.current.has(msg.id)) {
@@ -418,12 +477,26 @@ export default function App() {
   const recentBalls = useMemo(() => [...balls].slice(-12).reverse(), [balls]);
   const currentStripBalls = useMemo(() => [...balls].slice(-10), [balls]);
 
-  const statusLabel =
-    connectionStatus === 'live'
+  const isMatchCompleted = Boolean(
+    completedInfo?.isMatchComplete ||
+      prediction?.isMatchComplete ||
+      prediction?.matchStatus === 'completed' ||
+      currentMatch?.status === 'completed'
+  );
+  const resultSummary =
+    completedInfo?.resultSummary ||
+    prediction?.resultSummary ||
+    currentMatch?.resultSummary ||
+    '';
+
+  const statusLabel = isMatchCompleted
+    ? 'MATCH COMPLETED'
+    : connectionStatus === 'live'
       ? 'LIVE'
       : connectionStatus === 'reconnecting'
         ? 'RECONNECTING'
         : 'CONNECTING';
+  const pillStatusClass = isMatchCompleted ? 'completed' : connectionStatus;
 
   return (
     <div className="page">
@@ -451,8 +524,13 @@ export default function App() {
               ))}
             </select>
           )}
-          <div className={`status-pill status-${connectionStatus}`}>
-            <span className="status-dot" />
+          <div
+            className={`status-pill status-${pillStatusClass}`}
+            role="status"
+            aria-live="polite"
+            aria-label={`Connection status: ${statusLabel}`}
+          >
+            <span className="status-dot" aria-hidden="true" />
             <span>{statusLabel}</span>
           </div>
           <AuthBar
@@ -470,7 +548,7 @@ export default function App() {
           </div>
         )}
 
-        <section className="scoreboard-card">
+        <section className="scoreboard-card" aria-label="Live Scoreboard">
           <div className="match-meta">
             <span className="meta-format">{currentMatch?.format || 'MATCH'}</span>
             <span className="meta-dot">•</span>
@@ -482,6 +560,13 @@ export default function App() {
               </>
             )}
           </div>
+
+          {isMatchCompleted && resultSummary && (
+            <div className="result-banner" role="status">
+              <span className="result-badge">RESULT</span>
+              <span className="result-text">{resultSummary}</span>
+            </div>
+          )}
 
           <div className="score-hero">
             <div className="team-block">
@@ -580,6 +665,8 @@ export default function App() {
               currentMatch={currentMatch}
               myPrediction={myPrediction}
               isAuthenticated={Boolean(user && token)}
+              isMatchCompleted={isMatchCompleted}
+              resultSummary={resultSummary}
               onSubmitPrediction={handleSubmitPrediction}
               predictionError={predictionError}
               submittingPrediction={submittingPrediction}
@@ -588,9 +675,10 @@ export default function App() {
             <AskMatchPanel
               matchId={selectedMatchId}
               matchTitle={currentMatch?.title}
+              token={token}
             />
 
-            <section className="feed-card">
+            <section className="feed-card" aria-label="Ball-by-Ball Commentary">
           <div className="feed-header">
             <h2>Ball-by-Ball Commentary</h2>
             <span className="feed-count">{balls.length} deliveries received</span>

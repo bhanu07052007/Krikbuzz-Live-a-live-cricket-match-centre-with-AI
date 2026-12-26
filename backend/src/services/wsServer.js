@@ -8,7 +8,13 @@ import { resolveMatchByIdOrSlug } from '../controllers/matchController.js';
 import { computeLiveMatchPrediction } from '../controllers/predictionController.js';
 import { processIncomingChatMessage } from '../controllers/chatController.js';
 import { serializeBall } from './ballSimulator.js';
-import { generateAndPersistBallCommentary } from './aiCommentary.js';
+import {
+  generateAndPersistBallCommentary,
+  buildCommentaryContext,
+  buildFallbackCommentary,
+} from './aiCommentary.js';
+import { CommentaryQueue } from './commentaryQueue.js';
+import { settleCompletedOvers } from './overPredictionService.js';
 
 // Protect the server from slow/stalled clients accumulating unbounded RAM buffers
 const MAX_BUFFERED_BYTES = 1 * 1024 * 1024; // 1 MB
@@ -127,6 +133,32 @@ export function attachWebSocketServer(httpServer, simulator = null) {
 
   // Map<string, Set<ClientEntry>>
   const matchClients = new Map();
+
+  // Bounded-concurrency async queue for per-ball AI commentary
+  const commentaryQueue = new CommentaryQueue({
+    concurrency: env.LLM_COMMENTARY_CONCURRENCY,
+    maxQueueSize: env.LLM_COMMENTARY_MAX_QUEUE,
+    maxRetries: 1,
+    onResult: (commentaryResult) => {
+      broadcastCommentary(commentaryResult.matchId, commentaryResult);
+    },
+    onBackpressure: async (job) => {
+      try {
+        const ctx = buildCommentaryContext(job.match, job.ball, [job.ball]);
+        const fallback = buildFallbackCommentary(ctx);
+        broadcastCommentary(job.ball.matchId, {
+          matchId: job.ball.matchId,
+          seq: job.ball.seq,
+          ballId: job.ball.id || null,
+          commentary: fallback,
+          commentarySource: 'fallback',
+          generatedAt: new Date(),
+        });
+      } catch {
+        // Never break live feed on backpressure fallback
+      }
+    },
+  });
 
   function addClient(matchKey, client) {
     if (!matchClients.has(matchKey)) {
@@ -262,21 +294,82 @@ export function attachWebSocketServer(httpServer, simulator = null) {
     }
   }
 
+  /**
+   * Broadcasts match completion state to all clients subscribed to the match.
+   */
+  function broadcastMatchCompleted(completionPayload) {
+    if (!completionPayload?.matchId) return;
+    const matchKey = completionPayload.matchId.toLowerCase();
+    const clients = matchClients.get(matchKey);
+    if (!clients || clients.size === 0) return;
+
+    const payload = {
+      type: 'match_completed',
+      ...completionPayload,
+      matchId: matchKey,
+    };
+
+    for (const client of clients) {
+      if (client.ws.readyState !== WebSocket.OPEN) {
+        removeClient(matchKey, client);
+        continue;
+      }
+      safeSend(client.ws, payload);
+    }
+  }
+
+  const onSimulatorMatchCompleted = (payload) => {
+    broadcastMatchCompleted(payload);
+  };
+
+  const onDemoCycleStarted = (payload) => {
+    if (!payload?.matchId) return;
+    const matchKey = payload.matchId.toLowerCase();
+    const clients = matchClients.get(matchKey);
+    if (!clients || clients.size === 0) return;
+
+    const msg = {
+      type: 'demo_cycle_started',
+      ...payload,
+      matchId: matchKey,
+    };
+
+    for (const client of clients) {
+      if (client.ws.readyState !== WebSocket.OPEN) {
+        removeClient(matchKey, client);
+        continue;
+      }
+      safeSend(client.ws, msg);
+    }
+  };
+
   // Subscribe to simulator events if provided
   const onSimulatorBall = (ball) => {
     broadcastBall(ball);
 
-    // Compute prediction and generate AI commentary asynchronously
+    // Compute prediction, settle completed overs, and enqueue AI commentary asynchronously
     // so live scoreboard updates are never delayed.
     if (ball?.matchId) {
       resolveMatchByIdOrSlug(ball.matchId)
         .then((match) => {
           if (!match) return;
 
+          // Settle completed over-bucket predictions asynchronously
+          if (ball.isLegal && Number(ball.ballInOver) === 6) {
+            const cycleFilter = match.cycleStartSeq ? { seq: { $gt: match.cycleStartSeq } } : {};
+            Ball.find({
+              $or: [{ matchId: match.slug || String(match._id) }, { match: match._id }],
+              ...cycleFilter,
+            })
+              .sort({ seq: 1 })
+              .lean()
+              .then((allBalls) => settleCompletedOvers(match._id, allBalls))
+              .catch(() => {});
+          }
+
           computeLiveMatchPrediction(match)
             .then(async (prediction) => {
               if (!prediction) return;
-              // Persist one up-to-date snapshot per (match, innings, over) for probability trend history
               try {
                 await Prediction.findOneAndUpdate(
                   {
@@ -305,15 +398,13 @@ export function attachWebSocketServer(httpServer, simulator = null) {
               // Never break live ball broadcast on prediction error
             });
 
-          generateAndPersistBallCommentary(match, ball)
-            .then((commentaryResult) => {
-              if (commentaryResult) {
-                broadcastCommentary(ball.matchId, commentaryResult);
-              }
-            })
-            .catch(() => {
-              // Never break live ball broadcast on commentary error
-            });
+          // Enqueue every persisted ball into the bounded-concurrency async commentary queue
+          commentaryQueue.enqueue({
+            key: `${String(ball.matchId).toLowerCase()}:${ball.seq}`,
+            match,
+            ball,
+            run: () => generateAndPersistBallCommentary(match, ball),
+          });
         })
         .catch(() => {
           // Never break live ball broadcast on match lookup error
@@ -322,6 +413,8 @@ export function attachWebSocketServer(httpServer, simulator = null) {
   };
   if (simulator) {
     simulator.on('ball', onSimulatorBall);
+    simulator.on('match_completed', onSimulatorMatchCompleted);
+    simulator.on('demo_cycle_started', onDemoCycleStarted);
   }
 
   wss.on('connection', async (ws, req) => {
@@ -486,8 +579,17 @@ export function attachWebSocketServer(httpServer, simulator = null) {
         }
       }
 
-      // STEP 5: Transition cleanly to live delivery mode
+      // STEP 5: Transition cleanly to live delivery mode (or notify completed)
       client.state = 'live';
+      if (match.status === 'completed') {
+        safeSend(ws, {
+          type: 'match_completed',
+          matchId: canonicalKey,
+          matchStatus: 'completed',
+          isMatchComplete: true,
+          resultSummary: match.resultSummary || '',
+        });
+      }
     } catch (error) {
       cleanup();
       console.error(`[WebSocket:${clientKey}] Replay error:`, error.message);
@@ -520,7 +622,10 @@ export function attachWebSocketServer(httpServer, simulator = null) {
     clearInterval(heartbeat);
     if (simulator) {
       simulator.off('ball', onSimulatorBall);
+      simulator.off('match_completed', onSimulatorMatchCompleted);
+      simulator.off('demo_cycle_started', onDemoCycleStarted);
     }
+    commentaryQueue.clear();
     matchClients.clear();
   });
 
@@ -530,6 +635,10 @@ export function attachWebSocketServer(httpServer, simulator = null) {
     broadcastChat,
     broadcastPrediction,
     broadcastCommentary,
+    broadcastMatchCompleted,
+    getCommentaryStats() {
+      return commentaryQueue.getStats();
+    },
     getClientCount(matchId) {
       if (!matchId) {
         let total = 0;
@@ -543,7 +652,10 @@ export function attachWebSocketServer(httpServer, simulator = null) {
         clearInterval(heartbeat);
         if (simulator) {
           simulator.off('ball', onSimulatorBall);
+          simulator.off('match_completed', onSimulatorMatchCompleted);
+          simulator.off('demo_cycle_started', onDemoCycleStarted);
         }
+        commentaryQueue.clear();
         for (const ws of wss.clients) {
           ws.terminate();
         }

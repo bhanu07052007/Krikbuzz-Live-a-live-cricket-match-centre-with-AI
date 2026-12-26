@@ -4,6 +4,8 @@ import Match from '../models/Match.js';
 import Ball from '../models/Ball.js';
 import { getNextBallSequence, syncBallSequence } from '../models/Counter.js';
 import { calculateScore } from './scoreCalculator.js';
+import { evaluateMatchState } from './matchState.js';
+import { env } from '../config/env.js';
 
 export const DEMO_MATCH_ID = 'demo';
 
@@ -443,11 +445,14 @@ export class BallSimulator extends EventEmitter {
     this.matchId = options.matchId || DEMO_MATCH_ID;
     this.intervalMs = options.intervalMs || 3000;
     this.maxOversPerInnings = options.maxOversPerInnings || 20;
+    this.autoCycle = Boolean(options.autoCycle);
+    this.cycleCooldownMs = Math.max(500, Number(options.cycleCooldownMs) || 10_000);
     this.outcomeWeights = options.outcomeWeights
       ? normalizeOutcomeWeights(options.outcomeWeights)
       : resolveConfiguredOutcomeWeights();
 
     this.timer = null;
+    this.cycleTimer = null;
     this.isRunning = false;
     this.isTicking = false;
     this.matchDoc = null;
@@ -506,6 +511,45 @@ export class BallSimulator extends EventEmitter {
     }
 
     await this.initialize();
+
+    // Never restart simulation on an already completed match unless autoCycle is enabled
+    const cycleStartSeq = Number(this.matchDoc.cycleStartSeq || 0);
+    const existingBalls = await Ball.find({
+      matchId: this.matchId,
+      seq: { $gt: cycleStartSeq },
+    })
+      .sort({ seq: 1 })
+      .lean();
+    const initialState = evaluateMatchState(this.matchDoc, existingBalls, {
+      maxOversPerInnings: this.maxOversPerInnings,
+    });
+    if (initialState.isMatchComplete || this.matchDoc.status === 'completed') {
+      if (this.autoCycle) {
+        await this.startNextDemoCycle();
+      } else {
+        if (
+          this.matchDoc.status !== 'completed' ||
+          (initialState.resultSummary && this.matchDoc.resultSummary !== initialState.resultSummary)
+        ) {
+          this.matchDoc = await Match.findByIdAndUpdate(
+            this.matchDoc._id,
+            {
+              $set: {
+                status: 'completed',
+                currentInnings: initialState.currentInnings,
+                resultSummary: initialState.resultSummary,
+              },
+            },
+            { returnDocument: 'after' }
+          );
+        }
+        console.log(
+          `[BallSimulator] Match "${this.matchId}" is already completed (${initialState.resultSummary || this.matchDoc.resultSummary}). Simulator remains stopped.`
+        );
+        return;
+      }
+    }
+
     this.isRunning = true;
 
     // Schedule recurring ticks safely without overlapping async executions
@@ -541,47 +585,98 @@ export class BallSimulator extends EventEmitter {
       clearTimeout(this.timer);
       this.timer = null;
     }
+    if (this.cycleTimer) {
+      clearTimeout(this.cycleTimer);
+      this.cycleTimer = null;
+    }
     console.log(`[BallSimulator] Stopped for match "${this.matchId}"`);
   }
 
   /**
-   * Computes current innings state directly from MongoDB so restarts never
-   * produce impossible cricket states (e.g., >10 wickets or duplicate over/ballNumber).
+   * Starts a fresh demo match cycle while preserving ALL historical Ball documents
+   * and keeping the monotonic sequence Counter strictly increasing.
+   */
+  async startNextDemoCycle() {
+    if (!this.matchDoc) {
+      this.matchDoc = await ensureDemoMatch();
+    }
+    const latestBall = await Ball.findOne({ matchId: this.matchId })
+      .sort({ seq: -1 })
+      .select('seq')
+      .lean();
+    const nextStartSeq = Number(latestBall?.seq || 0);
+    const nextCycle = Number(this.matchDoc.demoCycle || 1) + 1;
+
+    this.matchDoc = await Match.findByIdAndUpdate(
+      this.matchDoc._id,
+      {
+        $set: {
+          status: 'live',
+          currentInnings: 1,
+          resultSummary: '',
+          demoCycle: nextCycle,
+          cycleStartSeq: nextStartSeq,
+          'teamA.score': 0,
+          'teamA.wickets': 0,
+          'teamA.overs': 0,
+          'teamB.score': 0,
+          'teamB.wickets': 0,
+          'teamB.overs': 0,
+          startTime: new Date(),
+        },
+      },
+      { returnDocument: 'after' }
+    );
+
+    console.log(
+      `[BallSimulator] Started demo cycle #${nextCycle} for "${this.matchId}" (cycleStartSeq=${nextStartSeq})`
+    );
+    this.emit('demo_cycle_started', {
+      matchId: this.matchId,
+      demoCycle: nextCycle,
+      cycleStartSeq: nextStartSeq,
+      matchStatus: 'live',
+    });
+  }
+
+  /**
+   * Computes current innings state directly from MongoDB using the single
+   * match-state evaluator so restarts and chases never produce invalid states.
    */
   async getCurrentInningsState() {
     if (!this.matchDoc) {
       this.matchDoc = await ensureDemoMatch();
     }
 
-    const allMatchBalls = await Ball.find({ matchId: this.matchId })
+    const cycleStartSeq = Number(this.matchDoc.cycleStartSeq || 0);
+    const allMatchBalls = await Ball.find({
+      matchId: this.matchId,
+      seq: { $gt: cycleStartSeq },
+    })
       .sort({ seq: 1 })
       .lean();
 
-    const latestBall = allMatchBalls[allMatchBalls.length - 1] || null;
-    let innings = latestBall ? latestBall.innings : 1;
+    const evaluated = evaluateMatchState(this.matchDoc, allMatchBalls, {
+      maxOversPerInnings: this.maxOversPerInnings,
+    });
 
+    if (evaluated.isMatchComplete || this.matchDoc.status === 'completed') {
+      return {
+        isMatchComplete: true,
+        matchState: evaluated,
+        allMatchBalls,
+      };
+    }
+
+    let innings = evaluated.currentInnings;
     let inningsBalls = allMatchBalls.filter((b) => b.innings === innings);
-    let score = calculateScore(inningsBalls);
+    let score = evaluated.battingScore;
 
-    const maxLegalBalls = this.maxOversPerInnings * 6;
-    const isInningsOver = score.wickets >= 10 || score.legalBalls >= maxLegalBalls;
-
-    if (isInningsOver) {
-      // Transition cleanly from innings 1 -> 2, or wrap to innings 3/4 cycle
-      // Note: Ball schema supports innings 1..4; when innings 4 ends we reset match balls
-      if (innings < 4) {
-        innings += 1;
-        inningsBalls = [];
-        score = calculateScore([]);
-      } else {
-        // After 4 simulated innings, start a fresh innings 1 cycle only if explicitly allowed
-        // Keeping historical balls intact by moving to a fresh state would conflict with innings 1..4 unique index.
-        // Instead reset innings 1..4 cycle safely for continuous demo.
-        await Ball.deleteMany({ matchId: this.matchId });
-        innings = 1;
-        inningsBalls = [];
-        score = calculateScore([]);
-      }
+    // Transition cleanly from innings 1 -> innings 2 when innings 1 ends
+    if (innings === 1 && evaluated.isInningsComplete) {
+      innings = 2;
+      inningsBalls = [];
+      score = calculateScore([]);
     }
 
     const over = Math.floor(score.legalBalls / 6);
@@ -600,6 +695,8 @@ export class BallSimulator extends EventEmitter {
     const bowler = bowlers[over % bowlers.length];
 
     return {
+      isMatchComplete: false,
+      allMatchBalls,
       innings,
       over,
       nextBallNumber,
@@ -614,7 +711,8 @@ export class BallSimulator extends EventEmitter {
 
   /**
    * Generates a single cricket delivery, persists it to MongoDB with an atomic seq,
-   * updates the Match snapshot, and emits `'ball'` ONLY after persistence succeeds.
+   * updates the Match snapshot, checks chase/match completion immediately,
+   * and emits `'ball'` (plus `'match_completed'` when finished) ONLY after persistence succeeds.
    */
   async generateAndPersistBall(forcedOutcomeKey = null) {
     if (this.isTicking) {
@@ -624,6 +722,11 @@ export class BallSimulator extends EventEmitter {
 
     try {
       const state = await this.getCurrentInningsState();
+      if (state.isMatchComplete) {
+        this.stop();
+        return null;
+      }
+
       const outcomeKey = forcedOutcomeKey || selectOutcome(this.outcomeWeights);
       const outcome = buildDeliveryOutcome(outcomeKey, state.striker, state.bowler);
 
@@ -642,6 +745,7 @@ export class BallSimulator extends EventEmitter {
         match: this.matchDoc._id,
         matchId: this.matchId,
         seq,
+        cycle: Number(this.matchDoc.demoCycle || 1),
         innings: state.innings,
         over: state.over,
         ballNumber: state.nextBallNumber,
@@ -667,25 +771,77 @@ export class BallSimulator extends EventEmitter {
         timestamp: now,
       });
 
-      // Update Match snapshot so GET /api/matches reflects live state
+      const ballObj = ballDoc.toObject ? ballDoc.toObject() : ballDoc;
+      const postState = evaluateMatchState(
+        this.matchDoc,
+        [...state.allMatchBalls, ballObj],
+        { maxOversPerInnings: this.maxOversPerInnings }
+      );
+
+      // Update Match snapshot so GET /api/matches reflects live or completed state immediately
       const newLegalBalls = state.legalBalls + (outcome.isLegal ? 1 : 0);
       const newOversNumber = Number(`${Math.floor(newLegalBalls / 6)}.${newLegalBalls % 6}`);
       const battingTeamKey = state.innings % 2 === 1 ? 'teamA' : 'teamB';
+      const nextStatus = postState.isMatchComplete ? 'completed' : 'live';
 
-      await Match.findByIdAndUpdate(this.matchDoc._id, {
-        $set: {
-          status: 'live',
-          currentInnings: state.innings,
-          [`${battingTeamKey}.score`]: newTotalScore,
-          [`${battingTeamKey}.wickets`]: newWickets,
-          [`${battingTeamKey}.overs`]: newOversNumber,
-        },
-      });
+      const matchUpdate = {
+        status: nextStatus,
+        currentInnings: state.innings,
+        [`${battingTeamKey}.score`]: newTotalScore,
+        [`${battingTeamKey}.wickets`]: newWickets,
+        [`${battingTeamKey}.overs`]: newOversNumber,
+      };
+      if (postState.isMatchComplete) {
+        matchUpdate.resultSummary = postState.resultSummary;
+      }
+
+      this.matchDoc = await Match.findByIdAndUpdate(
+        this.matchDoc._id,
+        { $set: matchUpdate },
+        { returnDocument: 'after' }
+      );
 
       const serialized = serializeBall(ballDoc);
 
       // Emit ONLY after successful MongoDB persistence
       this.emit('ball', serialized);
+
+      if (postState.isMatchComplete) {
+        console.log(
+          `[BallSimulator] Match "${this.matchId}" completed: ${postState.resultSummary}`
+        );
+        this.emit('match_completed', {
+          matchId: this.matchId,
+          matchStatus: 'completed',
+          isMatchComplete: true,
+          winnerTeam: postState.winnerTeam,
+          winnerName: postState.winnerName,
+          resultSummary: postState.resultSummary,
+          target: postState.target,
+          runsRemaining: postState.runsRemaining,
+          score: newTotalScore,
+          wickets: newWickets,
+          wicketsRemaining: postState.wicketsRemaining,
+          overs: postState.overs,
+          lastSeq: seq,
+        });
+
+        if (this.autoCycle) {
+          if (this.cycleTimer) clearTimeout(this.cycleTimer);
+          this.cycleTimer = setTimeout(async () => {
+            try {
+              await this.startNextDemoCycle();
+            } catch (err) {
+              console.error(`[BallSimulator:${this.matchId}] Auto-cycle error:`, err.message);
+            }
+          }, this.cycleCooldownMs);
+          if (typeof this.cycleTimer.unref === 'function') {
+            this.cycleTimer.unref();
+          }
+        } else {
+          this.stop();
+        }
+      }
 
       return serialized;
     } finally {
@@ -697,4 +853,6 @@ export class BallSimulator extends EventEmitter {
 export const ballSimulator = new BallSimulator({
   matchId: DEMO_MATCH_ID,
   intervalMs: Math.max(500, Number(process.env.SIMULATOR_INTERVAL_MS) || 3000),
+  autoCycle: env.DEMO_AUTO_CYCLE,
+  cycleCooldownMs: env.DEMO_CYCLE_COOLDOWN_MS,
 });

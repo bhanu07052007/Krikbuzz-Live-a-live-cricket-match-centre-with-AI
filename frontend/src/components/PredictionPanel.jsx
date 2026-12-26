@@ -10,6 +10,8 @@ export default function PredictionPanel({
   currentMatch,
   myPrediction,
   isAuthenticated,
+  isMatchCompleted = false,
+  resultSummary = '',
   onSubmitPrediction,
   predictionError,
   submittingPrediction,
@@ -74,15 +76,21 @@ export default function PredictionPanel({
             <span className="pick-note">+10 pts if correct</span>
           </div>
 
-          {!isAuthenticated ? (
-            <p className="muted">Sign in to lock in your winner prediction and climb the leaderboard.</p>
-          ) : myPrediction ? (
+          {myPrediction ? (
             <div className="pick-locked">
               <span>
                 Locked in: <strong>{myPrediction.predictedTeamName}</strong>
               </span>
               <span className="pick-status">{myPrediction.status.toUpperCase()}</span>
             </div>
+          ) : isMatchCompleted ? (
+            <p className="muted">
+              {resultSummary
+                ? `Match completed (${resultSummary}) — predictions closed.`
+                : 'Match completed — predictions closed.'}
+            </p>
+          ) : !isAuthenticated ? (
+            <p className="muted">Sign in to lock in your winner prediction and climb the leaderboard.</p>
           ) : (
             <div className="pick-buttons">
               <button

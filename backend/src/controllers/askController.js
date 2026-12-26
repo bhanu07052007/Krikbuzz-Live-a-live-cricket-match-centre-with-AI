@@ -43,9 +43,12 @@ export const askTheMatch = asyncHandler(async (req, res) => {
   }
 
   const publicId = match.slug || String(match._id);
-  const query = match.slug
-    ? { $or: [{ matchId: match.slug }, { match: match._id }] }
-    : { match: match._id };
+  const query = {
+    ...(match.slug
+      ? { $or: [{ matchId: match.slug }, { match: match._id }] }
+      : { match: match._id }),
+    ...(match.cycleStartSeq ? { seq: { $gt: match.cycleStartSeq } } : {}),
+  };
 
   const allBalls = await Ball.find(query).sort({ seq: 1 }).lean();
   const matchContext = buildMatchContext(match, allBalls);

@@ -1,6 +1,7 @@
 import { env } from '../config/env.js';
 import { calculateScore, formatOvers } from './scoreCalculator.js';
 import { calculateWinProbability, FORMAT_BENCHMARKS } from './winProbability.js';
+import { callChatCompletion } from './llmClient.js';
 
 /**
  * Computes detailed, verified batting and bowling statistics purely from persisted Ball docs.
@@ -101,6 +102,34 @@ export function buildMatchContext(match, allBalls = []) {
     return `${label} ${runs}${extraTag} (${b.bowler} to ${b.striker})`;
   });
 
+  // Compute previous over summary from persisted balls
+  const latestOver = Number(latestBall?.over ?? 0);
+  const previousOverNumber = latestOver > 0 ? latestOver - 1 : null;
+  let previousOverSummary = null;
+  if (previousOverNumber !== null) {
+    const prevOverBalls = inningsBalls.filter((b) => Number(b.over) === previousOverNumber);
+    if (prevOverBalls.length > 0) {
+      const runs = prevOverBalls.reduce(
+        (sum, b) => sum + Number(b.totalRuns ?? (b.batterRuns ?? b.runs ?? 0) + (b.extraRuns ?? b.extras?.runs ?? 0)),
+        0
+      );
+      const wickets = prevOverBalls.filter((b) => b.isWicket).length;
+      const events = prevOverBalls.map((b) => {
+        if (b.isWicket) return 'W';
+        const extraType = b.extraType ?? b.extras?.type ?? 'none';
+        if (extraType === 'wide') return 'WD';
+        if (extraType === 'no-ball') return 'NB';
+        return String(b.totalRuns ?? b.batterRuns ?? b.runs ?? 0);
+      });
+      previousOverSummary = {
+        over: previousOverNumber,
+        runs,
+        wickets,
+        events,
+      };
+    }
+  }
+
   return {
     matchId: match?.slug || String(match?._id || ''),
     title: match?.title || 'Live Match',
@@ -132,6 +161,7 @@ export function buildMatchContext(match, allBalls = []) {
     battingLeaders: battingList.slice(0, 5),
     bowlingLeaders: bowlingList.slice(0, 5),
     recentDeliveries,
+    previousOverSummary,
     prediction,
   };
 }
@@ -263,6 +293,30 @@ export function buildFallbackMatchAnswer(question, ctx) {
     );
   }
 
+  // Previous over summary
+  if (/(previous over|last over|earlier over)/.test(q)) {
+    if (!ctx.previousOverSummary) {
+      return 'There is no completed previous over recorded yet in the current innings.';
+    }
+    const { over, runs, wickets, events } = ctx.previousOverSummary;
+    return (
+      `In over ${over + 1} (index ${over}), ${ctx.battingTeamName} scored ${runs} run(s) ` +
+      `and lost ${wickets} wicket(s). Ball-by-ball: ${events.join(', ')}.`
+    );
+  }
+
+  // Explicitly refuse unsupported / out-of-scope questions not present in stored match data
+  if (
+    /(weather|rain tomorrow|ticket|price|stadium capacity|umpire|coach|birthday|salary|world cup|ipl|yesterday|tomorrow|next match|stock|crypto|president|capital of|recipe)/.test(
+      q
+    )
+  ) {
+    return (
+      'That information is not available in the stored match data. ' +
+      'I can only answer questions about this match’s live score, players, overs, wickets, run rates, and win probability.'
+    );
+  }
+
   // Default match situation / performance summary
   const chasePart = ctx.target !== null
     ? ` They are chasing ${ctx.target} and need ${ctx.runsRequired} more from ${ctx.ballsRemaining} balls (RRR ${ctx.requiredRunRate}).`
@@ -285,18 +339,7 @@ export async function answerMatchQuestion({
   history = [],
   options = {},
 }) {
-  const apiKey = options.apiKey ?? env.LLM_API_KEY;
-  const apiUrl = options.apiUrl ?? env.LLM_API_URL;
-  const model = options.model ?? env.LLM_MODEL;
-  const fetchFn = options.fetchFn ?? globalThis.fetch;
-  const timeoutMs = options.timeoutMs ?? 8000;
-
-  if (!apiKey || typeof fetchFn !== 'function') {
-    return {
-      answer: buildFallbackMatchAnswer(question, matchContext),
-      source: 'fallback',
-    };
-  }
+  const enabled = options.enabled ?? env.LLM_ASK_ENABLED;
 
   const sanitizedHistory = Array.isArray(history)
     ? history
@@ -331,68 +374,52 @@ export async function answerMatchQuestion({
     `MODEL WIN PROBABILITY (ESTIMATE, NOT FACT): ${matchContext.prediction.teamA.shortName} ${matchContext.prediction.teamAWinProb.toFixed(1)}% vs ${matchContext.prediction.teamB.shortName} ${matchContext.prediction.teamBWinProb.toFixed(1)}%`,
   ].join('\n');
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-
-  try {
-    const response = await fetchFn(apiUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
+  const result = await callChatCompletion({
+    messages: [
+      {
+        role: 'system',
+        content:
+          'You are "Ask the Match", the factual AI cricket assistant for Krikbuzz Live.\n' +
+          'RULES:\n' +
+          '1. Answer strictly using the provided LIVE MATCH CONTEXT.\n' +
+          '2. NEVER invent scores, wickets, player statistics, venues, or events.\n' +
+          '3. If requested information is missing or unavailable, state that clearly.\n' +
+          '4. Clearly distinguish actual match facts from model predictions/estimates.\n' +
+          '5. Keep answers concise, clear, and helpful for cricket fans (2-4 sentences).',
       },
-      body: JSON.stringify({
-        model,
-        temperature: 0.3,
-        max_tokens: 240,
-        messages: [
-          {
-            role: 'system',
-            content:
-              'You are "Ask the Match", the factual AI cricket assistant for Krikbuzz Live.\n' +
-              'RULES:\n' +
-              '1. Answer strictly using the provided LIVE MATCH CONTEXT.\n' +
-              '2. NEVER invent scores, wickets, player statistics, venues, or events.\n' +
-              '3. If requested information is missing or unavailable, state that clearly.\n' +
-              '4. Clearly distinguish actual match facts from model predictions/estimates.\n' +
-              '5. Keep answers concise, clear, and helpful for cricket fans (2-4 sentences).',
-          },
-          {
-            role: 'system',
-            content: `LIVE MATCH CONTEXT:\n${contextBlock}`,
-          },
-          ...sanitizedHistory,
-          { role: 'user', content: question },
-        ],
-      }),
-      signal: controller.signal,
-    });
+      {
+        role: 'system',
+        content: `LIVE MATCH CONTEXT:\n${contextBlock}`,
+      },
+      ...sanitizedHistory,
+      { role: 'user', content: question },
+    ],
+    temperature: 0.3,
+    maxTokens: 240,
+    timeoutMs: options.timeoutMs,
+    enabled,
+    feature: 'ask',
+    apiKey: options.apiKey,
+    apiUrl: options.apiUrl,
+    model: options.model,
+    fetchFn: options.fetchFn,
+    client: options.client,
+  });
 
-    if (!response.ok) {
-      return {
-        answer: buildFallbackMatchAnswer(question, matchContext),
-        source: 'fallback',
-      };
-    }
-
-    const data = await response.json();
-    const rawContent = data?.choices?.[0]?.message?.content;
-    const cleaned = typeof rawContent === 'string' ? rawContent.trim().slice(0, 1200) : '';
-
-    if (!cleaned) {
-      return {
-        answer: buildFallbackMatchAnswer(question, matchContext),
-        source: 'fallback',
-      };
-    }
-
-    return { answer: cleaned, source: 'ai' };
-  } catch {
+  if (!result.ok) {
     return {
       answer: buildFallbackMatchAnswer(question, matchContext),
       source: 'fallback',
     };
-  } finally {
-    clearTimeout(timer);
   }
+
+  const cleaned = result.content.slice(0, 1200);
+  if (!cleaned) {
+    return {
+      answer: buildFallbackMatchAnswer(question, matchContext),
+      source: 'fallback',
+    };
+  }
+
+  return { answer: cleaned, source: 'ai' };
 }

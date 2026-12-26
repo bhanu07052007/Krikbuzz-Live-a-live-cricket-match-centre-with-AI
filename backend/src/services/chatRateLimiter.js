@@ -7,7 +7,7 @@ export class ChatRateLimiter {
   constructor(options = {}) {
     this.windowMs = options.windowMs ?? 10_000; // 10 seconds
     this.maxMessages = options.maxMessages ?? 5; // max 5 msgs / 10s
-    this.minCooldownMs = options.minCooldownMs ?? 1_000; // 1s between messages
+    this.minCooldownMs = options.minCooldownMs ?? 0; // exact 5/10s sliding window by default
     this.userTimestamps = new Map(); // Map<userId, number[]>
   }
 

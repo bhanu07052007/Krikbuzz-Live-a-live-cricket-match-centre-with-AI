@@ -116,6 +116,16 @@ const matchSchema = new mongoose.Schema(
       default: '',
       maxlength: [200, 'Result summary cannot exceed 200 characters'],
     },
+    demoCycle: {
+      type: Number,
+      default: 1,
+      min: 1,
+    },
+    cycleStartSeq: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
     createdBy: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',

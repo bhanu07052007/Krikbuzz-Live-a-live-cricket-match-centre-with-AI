@@ -1,4 +1,5 @@
 import { env } from '../config/env.js';
+import { callChatCompletion } from './llmClient.js';
 
 const ABUSIVE_PATTERNS = [
   /\b(fuck|fucking|shit|bitch|asshole|bastard|dickhead|slut|whore|cunt)\b/i,
@@ -108,66 +109,49 @@ export async function moderateMessage(text, options = {}) {
     return ruleVerdict;
   }
 
-  const apiKey = options.apiKey ?? env.LLM_API_KEY;
-  const apiUrl = options.apiUrl ?? env.LLM_API_URL;
-  const model = options.model ?? env.LLM_MODEL;
-  const fetchFn = options.fetchFn ?? globalThis.fetch;
-  const timeoutMs = options.timeoutMs ?? 4000;
+  const enabled = options.enabled ?? env.LLM_MODERATION_ENABLED;
+  const result = await callChatCompletion({
+    messages: [
+      {
+        role: 'system',
+        content:
+          'You are a strict live cricket match chat moderator. ' +
+          'Respond ONLY with JSON: {"allowed": true|false, "reason": "short reason", "category": "clean|spam|abuse|inappropriate"}. ' +
+          'Block hate speech, abuse, threats, harassment, explicit content, or spam. Allow normal cricket banter and excitement.',
+      },
+      { role: 'user', content: text },
+    ],
+    temperature: 0,
+    maxTokens: 80,
+    timeoutMs: options.timeoutMs,
+    enabled,
+    feature: 'moderation',
+    apiKey: options.apiKey,
+    apiUrl: options.apiUrl,
+    model: options.model,
+    fetchFn: options.fetchFn,
+    client: options.client,
+  });
 
-  // If no LLM API key is configured, return the clean rule-based verdict
-  if (!apiKey || typeof fetchFn !== 'function') {
-    return ruleVerdict;
+  if (!result.ok) {
+    if (
+      result.reason === 'missing_api_key' ||
+      result.reason === 'feature_disabled' ||
+      result.reason === 'disabled_in_test'
+    ) {
+      return ruleVerdict;
+    }
+    return {
+      allowed: true,
+      reason: '',
+      source: 'fallback',
+      category: 'clean',
+    };
   }
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-
   try {
-    const response = await fetchFn(apiUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model,
-        temperature: 0,
-        messages: [
-          {
-            role: 'system',
-            content:
-              'You are a strict live cricket match chat moderator. ' +
-              'Respond ONLY with JSON: {"allowed": true|false, "reason": "short reason", "category": "clean|spam|abuse|inappropriate"}. ' +
-              'Block hate speech, abuse, threats, harassment, explicit content, or spam. Allow normal cricket banter and excitement.',
-          },
-          { role: 'user', content: text },
-        ],
-      }),
-      signal: controller.signal,
-    });
-
-    if (!response.ok) {
-      return {
-        allowed: true,
-        reason: '',
-        source: 'fallback',
-        category: 'clean',
-      };
-    }
-
-    const data = await response.json();
-    const rawContent = data?.choices?.[0]?.message?.content;
-    if (typeof rawContent !== 'string') {
-      return {
-        allowed: true,
-        reason: '',
-        source: 'fallback',
-        category: 'clean',
-      };
-    }
-
-    const jsonMatch = rawContent.match(/\{[\s\S]*\}/);
-    const parsed = JSON.parse(jsonMatch ? jsonMatch[0] : rawContent);
+    const jsonMatch = result.content.match(/\{[\s\S]*\}/);
+    const parsed = JSON.parse(jsonMatch ? jsonMatch[0] : result.content);
 
     if (typeof parsed.allowed !== 'boolean') {
       return {
@@ -187,14 +171,11 @@ export async function moderateMessage(text, options = {}) {
       category: String(parsed.category || (parsed.allowed ? 'clean' : 'inappropriate')),
     };
   } catch {
-    // Safe fallback: never crash or block chat if the LLM provider times out or fails
     return {
       allowed: true,
       reason: '',
       source: 'fallback',
       category: 'clean',
     };
-  } finally {
-    clearTimeout(timer);
   }
 }

@@ -1,0 +1,67 @@
+services:
+  - type: web
+    name: krikbuzz-live-backend
+    runtime: node
+    rootDir: backend
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: MONGODB_URI
+        sync: false
+      - key: JWT_SECRET
+        sync: false
+      - key: JWT_EXPIRES_IN
+        value: 7d
+      - key: CORS_ORIGIN
+        sync: false
+      - key: SIMULATOR_ENABLED
+        value: "true"
+      - key: SIMULATOR_INTERVAL_MS
+        value: "3000"
+      - key: DEMO_AUTO_CYCLE
+        value: "true"
+      - key: DEMO_CYCLE_COOLDOWN_MS
+        value: "10000"
+      - key: LLM_API_KEY
+        sync: false
+      - key: LLM_API_URL
+        value: https://generativelanguage.googleapis.com/v1beta/openai/chat/completions
+      - key: LLM_MODEL
+        value: gemini-3.5-flash-lite
+      - key: LLM_COMMENTARY_ENABLED
+        value: "true"
+      - key: LLM_COMMENTARY_EVENTS_ONLY
+        value: "false"
+      - key: LLM_COMMENTARY_CONCURRENCY
+        value: "2"
+      - key: LLM_COMMENTARY_MAX_QUEUE
+        value: "50"
+      - key: LLM_ASK_ENABLED
+        value: "true"
+      - key: LLM_MODERATION_ENABLED
+        value: "true"
+      - key: LLM_TIMEOUT_MS
+        value: "8000"
+      - key: LLM_CIRCUIT_BREAKER_THRESHOLD
+        value: "3"
+      - key: LLM_CIRCUIT_BREAKER_COOLDOWN_MS
+        value: "60000"
+
+  - type: web
+    name: krikbuzz-live-frontend
+    runtime: static
+    rootDir: frontend
+    buildCommand: npm install && npm run build
+    staticPublishPath: dist
+    envVars:
+      - key: VITE_API_BASE_URL
+        sync: false
+      - key: VITE_WS_URL
+        sync: false
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html

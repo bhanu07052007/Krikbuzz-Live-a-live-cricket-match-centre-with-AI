@@ -2,6 +2,25 @@ import Ball from '../models/Ball.js';
 import { env } from '../config/env.js';
 import { calculateScore, formatOvers } from './scoreCalculator.js';
 import { FORMAT_BENCHMARKS } from './winProbability.js';
+import { callChatCompletion } from './llmClient.js';
+
+/**
+ * Determines whether a delivery is a high-impact event worthy of an LLM API call
+ * when LLM_COMMENTARY_EVENTS_ONLY is enabled (wickets, 4s, 6s, end-of-over).
+ *
+ * @param {object} ctx - Structured context from buildCommentaryContext()
+ * @returns {boolean}
+ */
+export function isKeyCommentaryEvent(ctx) {
+  if (!ctx) return false;
+  if (ctx.isWicket) return true;
+  if (Number(ctx.batterRuns) >= 4) return true;
+  const isEndOfOver =
+    Number(ctx.ballInOver) === 6 &&
+    ctx.extraType !== 'wide' &&
+    ctx.extraType !== 'no-ball';
+  return isEndOfOver;
+}
 
 // Track in-flight generation keys (`matchId:seq`) to prevent duplicate AI calls
 const inFlightKeys = new Set();
@@ -210,21 +229,15 @@ export function buildFallbackCommentary(ctx) {
  * @returns {Promise<{ commentary: string, source: 'ai' | 'fallback' }>}
  */
 export async function generateCommentaryText(ctx, options = {}) {
-  const apiKey = options.apiKey ?? env.LLM_API_KEY;
-  const apiUrl = options.apiUrl ?? env.LLM_API_URL;
-  const model = options.model ?? env.LLM_MODEL;
-  const fetchFn = options.fetchFn ?? globalThis.fetch;
-  const timeoutMs = options.timeoutMs ?? 6000;
+  const enabled = options.enabled ?? env.LLM_COMMENTARY_ENABLED;
+  const eventsOnly = options.eventsOnly ?? env.LLM_COMMENTARY_EVENTS_ONLY;
 
-  if (!apiKey || typeof fetchFn !== 'function') {
+  if (!enabled || (eventsOnly && !isKeyCommentaryEvent(ctx))) {
     return {
       commentary: buildFallbackCommentary(ctx),
       source: 'fallback',
     };
   }
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   const chaseLine =
     ctx.target !== null
@@ -243,61 +256,45 @@ export async function generateCommentaryText(ctx, options = {}) {
     'Write 1-2 crisp, energetic cricket broadcast commentary sentences strictly grounded in these facts. Do not invent fielders, venues, speeds, or stats not provided. Plain text only.',
   ].join('\n');
 
-  try {
-    const response = await fetchFn(apiUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
+  const result = await callChatCompletion({
+    messages: [
+      {
+        role: 'system',
+        content:
+          'You are an expert live cricket commentator for Krikbuzz Live. ' +
+          'Deliver vivid, concise, varied commentary based strictly on the provided delivery facts. ' +
+          'Never invent scores, wickets, player statistics, or unstated events.',
       },
-      body: JSON.stringify({
-        model,
-        temperature: 0.7,
-        max_tokens: 120,
-        messages: [
-          {
-            role: 'system',
-            content:
-              'You are an expert live cricket commentator for Krikbuzz Live. ' +
-              'Deliver vivid, concise, varied commentary based strictly on the provided delivery facts. ' +
-              'Never invent scores, wickets, player statistics, or unstated events.',
-          },
-          { role: 'user', content: prompt },
-        ],
-      }),
-      signal: controller.signal,
-    });
+      { role: 'user', content: prompt },
+    ],
+    temperature: 0.7,
+    maxTokens: 120,
+    timeoutMs: options.timeoutMs,
+    enabled,
+    feature: 'commentary',
+    apiKey: options.apiKey,
+    apiUrl: options.apiUrl,
+    model: options.model,
+    fetchFn: options.fetchFn,
+    client: options.client,
+  });
 
-    if (!response.ok) {
-      return {
-        commentary: buildFallbackCommentary(ctx),
-        source: 'fallback',
-      };
-    }
-
-    const data = await response.json();
-    const rawContent = data?.choices?.[0]?.message?.content;
-    const cleaned =
-      typeof rawContent === 'string'
-        ? rawContent.replace(/^["']|["']$/g, '').trim().slice(0, 580)
-        : '';
-
-    if (!cleaned) {
-      return {
-        commentary: buildFallbackCommentary(ctx),
-        source: 'fallback',
-      };
-    }
-
-    return { commentary: cleaned, source: 'ai' };
-  } catch {
+  if (!result.ok) {
     return {
       commentary: buildFallbackCommentary(ctx),
       source: 'fallback',
     };
-  } finally {
-    clearTimeout(timer);
   }
+
+  const cleaned = result.content.replace(/^["']|["']$/g, '').trim().slice(0, 580);
+  if (!cleaned) {
+    return {
+      commentary: buildFallbackCommentary(ctx),
+      source: 'fallback',
+    };
+  }
+
+  return { commentary: cleaned, source: 'ai' };
 }
 
 /**

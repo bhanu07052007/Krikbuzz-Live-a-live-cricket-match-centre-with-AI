@@ -34,6 +34,11 @@ const ballSchema = new mongoose.Schema(
       type: Number,
       min: [1, 'Sequence number must be >= 1'],
     },
+    cycle: {
+      type: Number,
+      default: 1,
+      min: [1, 'Cycle number must be >= 1'],
+    },
     innings: {
       type: Number,
       required: [true, 'Innings number is required'],
@@ -163,9 +168,9 @@ const ballSchema = new mongoose.Schema(
   }
 );
 
-// Prevent duplicate scoring of the same delivery within a match innings
+// Prevent duplicate scoring of the same delivery within a match cycle & innings
 ballSchema.index(
-  { match: 1, innings: 1, over: 1, ballNumber: 1 },
+  { match: 1, cycle: 1, innings: 1, over: 1, ballNumber: 1 },
   { unique: true }
 );
 

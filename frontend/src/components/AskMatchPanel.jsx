@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 
-const API_BASE = import.meta.env.VITE_API_BASE_URL || '';
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '');
 
 const SUGGESTED_QUESTIONS = [
   'Who is currently batting?',
@@ -24,7 +24,7 @@ function formatTime(iso) {
 /**
  * Ask the Match — factual AI cricket assistant grounded in live match data.
  */
-export default function AskMatchPanel({ matchId, matchTitle }) {
+export default function AskMatchPanel({ matchId, matchTitle, token = '' }) {
   const [messages, setMessages] = useState([]);
   const [draft, setDraft] = useState('');
   const [loading, setLoading] = useState(false);
@@ -67,11 +67,14 @@ export default function AskMatchPanel({ matchId, matchTitle }) {
     setMessages((prev) => [...prev, userMsg]);
 
     try {
+      const headers = { 'Content-Type': 'application/json' };
+      if (token) headers.Authorization = `Bearer ${token}`;
+
       const res = await fetch(
         `${API_BASE}/api/matches/${encodeURIComponent(matchId)}/ask`,
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify({ question, history: historyForApi }),
         }
       );

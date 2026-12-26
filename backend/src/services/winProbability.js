@@ -1,14 +1,7 @@
-import { calculateScore, formatOvers } from './scoreCalculator.js';
+import { formatOvers } from './scoreCalculator.js';
+import { evaluateMatchState, FORMAT_BENCHMARKS } from './matchState.js';
 
-/**
- * Format-specific benchmarks used by the transparent win-probability model.
- * These are baseline par rates, NOT hidden AI weights.
- */
-export const FORMAT_BENCHMARKS = {
-  T20: { totalOvers: 20, totalBalls: 120, parScore: 165, parRunRate: 8.25 },
-  ODI: { totalOvers: 50, totalBalls: 300, parScore: 275, parRunRate: 5.5 },
-  TEST: { totalOvers: 90, totalBalls: 540, parScore: 320, parRunRate: 3.55 },
-};
+export { FORMAT_BENCHMARKS };
 
 const MODEL_VERSION = 'v1-transparent-logistic';
 
@@ -43,32 +36,40 @@ function normalizePair(rawTeamAProb) {
  * @returns {object} Prediction payload with probabilities summing to exactly 100
  */
 export function calculateWinProbability(match, balls = []) {
-  const format = FORMAT_BENCHMARKS[match?.format] ? match.format : 'T20';
-  const benchmark = FORMAT_BENCHMARKS[format];
   const safeBalls = Array.isArray(balls) ? balls : [];
-
-  const teamAName = match?.teamA?.name || 'Team A';
-  const teamAShort = match?.teamA?.shortName || 'TMA';
-  const teamBName = match?.teamB?.name || 'Team B';
-  const teamBShort = match?.teamB?.shortName || 'TMB';
-
-  // Determine current innings from latest ball or match snapshot
-  const latestBall = safeBalls.length > 0 ? safeBalls[safeBalls.length - 1] : null;
-  const currentInnings = Number(latestBall?.innings ?? match?.currentInnings ?? 1);
-  const isTeamABatting = currentInnings % 2 === 1;
-
-  const battingScore = calculateScore(safeBalls, currentInnings);
-  const previousInningsScore =
-    currentInnings > 1 ? calculateScore(safeBalls, currentInnings - 1) : null;
+  const state = evaluateMatchState(match, safeBalls);
+  const {
+    format,
+    benchmark,
+    teamAName,
+    teamAShort,
+    teamBName,
+    teamBShort,
+    currentInnings,
+    isTeamABatting,
+    battingScore,
+    previousInningsScore,
+    ballsBowled,
+    ballsRemaining,
+    wicketsLost,
+    wicketsRemaining,
+    currentRunRate,
+    overs: oversStr,
+    isChase,
+    hasValidTarget,
+    target,
+    runsRemaining,
+    requiredRunRate,
+    isMatchComplete,
+    matchStatus,
+    winnerTeam,
+    winnerName,
+    isTie,
+    resultSummary,
+  } = state;
 
   const hasEnoughMatchInfo = Boolean(match && match.teamA && match.teamB);
   const totalLegalBalls = benchmark.totalBalls;
-  const ballsBowled = battingScore.legalBalls;
-  const ballsRemaining = Math.max(0, totalLegalBalls - ballsBowled);
-  const wicketsLost = battingScore.wickets;
-  const wicketsRemaining = Math.max(0, 10 - wicketsLost);
-  const currentRunRate = battingScore.runRate;
-  const oversStr = formatOvers(ballsBowled);
   const currentOver = Math.floor(ballsBowled / 6);
 
   // Case 1: Incomplete match info or no deliveries yet -> balanced 50/50
@@ -86,10 +87,16 @@ export function calculateWinProbability(match, balls = []) {
       projectedScore: benchmark.parScore,
       target: null,
       runsNeeded: null,
+      runsRemaining: null,
       ballsRemaining,
       requiredRunRate: null,
       currentRunRate: 0,
       wicketsRemaining,
+      matchStatus: match?.status === 'completed' ? 'completed' : 'live',
+      isMatchComplete: false,
+      winnerTeam: null,
+      winnerName: null,
+      resultSummary: '',
       phase: 'pre-match',
       modelVersion: MODEL_VERSION,
       summary: hasEnoughMatchInfo
@@ -103,39 +110,28 @@ export function calculateWinProbability(match, balls = []) {
     };
   }
 
-  // Case 2: Chasing innings (2nd or 4th innings) with a target from previous innings
-  const isChase = currentInnings % 2 === 0 && previousInningsScore !== null;
-  if (isChase) {
-    const target = previousInningsScore.totalRuns + 1;
-    const runsNeeded = Math.max(0, target - battingScore.totalRuns);
-    const requiredRunRate =
-      ballsRemaining > 0 ? Number(((runsNeeded * 6) / ballsRemaining).toFixed(2)) : runsNeeded > 0 ? 99.99 : 0;
-
+  // Case 2: Chasing innings (2nd or 4th innings) with a VALID target from previous innings
+  if (isChase && hasValidTarget) {
     let battingWinProb;
     let phase = 'chase';
     let summary;
 
-    if (runsNeeded <= 0) {
+    if (isMatchComplete && !isTie && runsRemaining === 0) {
       battingWinProb = 100;
       phase = 'completed';
-      summary = `${isTeamABatting ? teamAName : teamBName} reached the target of ${target} with ${wicketsRemaining} wicket(s) in hand.`;
-    } else if (ballsRemaining <= 0 || wicketsRemaining <= 0) {
-      if (battingScore.totalRuns === previousInningsScore.totalRuns) {
-        battingWinProb = 50;
-        phase = 'tied';
-        summary = `Scores are level at ${battingScore.totalRuns} — match tied (50/50).`;
-      } else {
-        battingWinProb = 0;
-        phase = 'completed';
-        summary = `${isTeamABatting ? teamBName : teamAName} successfully defended ${previousInningsScore.totalRuns} by ${runsNeeded - 1} run(s).`;
-      }
+      summary = resultSummary;
+    } else if (isMatchComplete && isTie) {
+      battingWinProb = 50;
+      phase = 'tied';
+      summary = resultSummary;
+    } else if (isMatchComplete && previousInningsScore) {
+      battingWinProb = 0;
+      phase = 'completed';
+      summary = resultSummary;
     } else {
-      // Transparent chase logit combining:
-      //  1. Run-rate margin (CRR - RRR) weighted by chase progress
-      //  2. Wickets-in-hand advantage vs expected wicket decay
-      //  3. Runs-per-ball pressure relative to par scoring
       const progress = clamp(ballsBowled / totalLegalBalls, 0, 1);
-      const runRateDiff = (ballsBowled > 0 ? currentRunRate : benchmark.parRunRate) - requiredRunRate;
+      const runRateDiff =
+        (ballsBowled > 0 ? currentRunRate : benchmark.parRunRate) - requiredRunRate;
       const expectedWicketsLost = progress * 6.5;
       const wicketAdvantage = expectedWicketsLost - wicketsLost;
       const rrrPressure = (benchmark.parRunRate * 1.15 - requiredRunRate) * 0.24;
@@ -155,16 +151,21 @@ export function calculateWinProbability(match, balls = []) {
           : isTeamABatting
             ? teamBShort
             : teamAShort;
-      summary = `${isTeamABatting ? teamAShort : teamBShort} need ${runsNeeded} off ${ballsRemaining} ball(s) (RRR ${requiredRunRate.toFixed(2)}, CRR ${currentRunRate.toFixed(2)}, ${wicketsRemaining} wkts left). Edge: ${leader}.`;
+      summary = `${isTeamABatting ? teamAShort : teamBShort} need ${runsRemaining} off ${ballsRemaining} ball(s) (RRR ${requiredRunRate.toFixed(2)}, CRR ${currentRunRate.toFixed(2)}, ${wicketsRemaining} wkts left). Edge: ${leader}.`;
     }
 
     const rawTeamAProb = isTeamABatting ? battingWinProb : 100 - battingWinProb;
     const { teamAWinProb, teamBWinProb } = normalizePair(rawTeamAProb);
 
     const projectedScore =
-      ballsBowled > 0
-        ? Math.round(battingScore.totalRuns + (currentRunRate * ballsRemaining) / 6 * clamp(wicketsRemaining / 10, 0.25, 1))
-        : benchmark.parScore;
+      isMatchComplete
+        ? battingScore.totalRuns
+        : ballsBowled > 0
+          ? Math.round(
+              battingScore.totalRuns +
+                ((currentRunRate * ballsRemaining) / 6) * clamp(wicketsRemaining / 10, 0.25, 1)
+            )
+          : benchmark.parScore;
 
     return {
       innings: currentInnings,
@@ -177,33 +178,45 @@ export function calculateWinProbability(match, balls = []) {
       teamBWinProb,
       projectedScore,
       target,
-      runsNeeded,
+      runsNeeded: runsRemaining,
+      runsRemaining,
       ballsRemaining,
       requiredRunRate,
       currentRunRate,
       wicketsRemaining,
+      matchStatus,
+      isMatchComplete,
+      winnerTeam,
+      winnerName,
+      resultSummary,
       phase,
       modelVersion: MODEL_VERSION,
       summary,
       factors: [
         { label: 'Target', value: String(target) },
-        { label: 'Need', value: `${runsNeeded} off ${ballsRemaining} balls` },
-        { label: 'CRR vs RRR', value: `${currentRunRate.toFixed(2)} vs ${requiredRunRate.toFixed(2)}` },
+        {
+          label: isMatchComplete ? 'Result' : 'Need',
+          value: isMatchComplete
+            ? resultSummary
+            : `${runsRemaining} off ${ballsRemaining} balls`,
+        },
+        {
+          label: 'CRR vs RRR',
+          value: `${currentRunRate.toFixed(2)} vs ${requiredRunRate.toFixed(2)}`,
+        },
         { label: 'Wickets in Hand', value: `${wicketsRemaining}/10` },
       ],
     };
   }
 
-  // Case 3: First innings (or 3rd innings setting a target)
+  // Case 3: First innings (or 3rd innings setting a target, or missing target)
   const progress = clamp(ballsBowled / totalLegalBalls, 0, 1);
-  // Blend actual run rate with format par early in the innings to avoid extreme 1-ball swings
   const blendWeight = clamp(ballsBowled / 24, 0, 1);
   const blendedRunRate =
     blendWeight * currentRunRate + (1 - blendWeight) * benchmark.parRunRate;
 
-  // Wicket resource multiplier reduces projected runs when wickets fall early
   const wicketFactor = clamp(0.45 + 0.55 * (wicketsRemaining / 10), 0.35, 1.0);
-  const projectedRemainingRuns = (blendedRunRate * (ballsRemaining / 6)) * wicketFactor;
+  const projectedRemainingRuns = blendedRunRate * (ballsRemaining / 6) * wicketFactor;
   const projectedScore =
     wicketsRemaining === 0 || ballsRemaining === 0
       ? battingScore.totalRuns
@@ -235,10 +248,16 @@ export function calculateWinProbability(match, balls = []) {
     projectedScore,
     target: null,
     runsNeeded: null,
+    runsRemaining: null,
     ballsRemaining,
     requiredRunRate: null,
     currentRunRate,
     wicketsRemaining,
+    matchStatus,
+    isMatchComplete,
+    winnerTeam,
+    winnerName,
+    resultSummary,
     phase: 'first-innings',
     modelVersion: MODEL_VERSION,
     summary,

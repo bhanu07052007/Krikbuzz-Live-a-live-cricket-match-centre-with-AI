@@ -23,3 +23,6 @@ Thumbs.db
 # Build / Coverage
 dist/
 coverage/
+
+# Local test suites (kept locally, excluded from public GitHub repo)
+backend/tests/

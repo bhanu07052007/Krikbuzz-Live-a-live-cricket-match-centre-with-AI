@@ -4,7 +4,7 @@ import Ball from '../models/Ball.js';
 import { ApiError } from '../middleware/errorHandler.js';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { calculateScore } from '../services/scoreCalculator.js';
-import { serializeBall } from '../services/ballSimulator.js';
+import { serializeBall, BallSimulator, ballSimulator } from '../services/ballSimulator.js';
 
 /**
  * Resolves a public match identifier (`id` param) to a Match document.
@@ -41,9 +41,12 @@ export const listMatches = asyncHandler(async (req, res) => {
   const enriched = await Promise.all(
     matches.map(async (match) => {
       const publicId = match.slug || String(match._id);
-      const query = match.slug
-        ? { $or: [{ matchId: match.slug }, { match: match._id }] }
-        : { match: match._id };
+      const query = {
+        ...(match.slug
+          ? { $or: [{ matchId: match.slug }, { match: match._id }] }
+          : { match: match._id }),
+        ...(match.cycleStartSeq ? { seq: { $gt: match.cycleStartSeq } } : {}),
+      };
 
       const balls = await Ball.find(query)
         .sort({ seq: 1, createdAt: 1 })
@@ -123,5 +126,43 @@ export const getMatchBalls = asyncHandler(async (req, res) => {
 
   res.status(200).json({
     balls: balls.map(serializeBall),
+  });
+});
+
+/**
+ * POST /api/matches/:id/simulate
+ * Admin-only endpoint to trigger a single simulated delivery immediately.
+ */
+export const simulateBall = asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  const match = await resolveMatchByIdOrSlug(id);
+  if (!match) {
+    throw new ApiError(404, `Match not found: "${id}".`);
+  }
+
+  const publicId = match.slug || String(match._id);
+  const outcomeKey = req.body?.outcome || null;
+
+  let ball;
+  if (publicId === ballSimulator.matchId) {
+    ballSimulator.matchDoc = await Match.findById(match._id);
+    ball = await ballSimulator.generateAndPersistBall(outcomeKey);
+  } else {
+    const tempSim = new BallSimulator({ matchId: publicId });
+    tempSim.matchDoc = await Match.findById(match._id);
+    ball = await tempSim.generateAndPersistBall(outcomeKey);
+    const wsManager = req.app.locals.wsManager;
+    if (ball && wsManager && typeof wsManager.broadcastBall === 'function') {
+      wsManager.broadcastBall(ball);
+    }
+  }
+
+  if (!ball) {
+    throw new ApiError(409, 'Match is already completed or a delivery is currently being generated.');
+  }
+
+  res.status(201).json({
+    seq: ball.seq,
+    ball,
   });
 });

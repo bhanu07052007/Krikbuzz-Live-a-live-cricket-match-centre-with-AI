@@ -17,6 +17,16 @@ body {
   background-color: var(--bg);
   color: var(--ink);
   -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+}
+
+:focus-visible {
+  outline: 2px solid #0a0a0a;
+  outline-offset: 2px;
+}
+
+.topbar :focus-visible {
+  outline-color: #ffffff;
 }
 
 .page {
@@ -83,6 +93,7 @@ body {
   padding: 0.45rem 0.65rem;
   font-size: 0.85rem;
   border-radius: 4px;
+  max-width: 100%;
 }
 
 .status-pill {
@@ -119,6 +130,45 @@ body {
 .status-connecting {
   background: transparent;
   color: #d4d4d4;
+}
+
+.status-completed {
+  background: #ffffff;
+  color: #0a0a0a;
+  border-color: #ffffff;
+}
+
+.status-completed .status-dot {
+  background: #0a0a0a;
+  animation: none;
+}
+
+.result-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.65rem;
+  margin-bottom: 1.15rem;
+  padding: 0.7rem 0.95rem;
+  background: #0a0a0a;
+  color: #ffffff;
+  border: 1px solid #0a0a0a;
+}
+
+.result-badge {
+  font-size: 0.66rem;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  padding: 0.15rem 0.45rem;
+  background: #ffffff;
+  color: #0a0a0a;
+}
+
+.result-text {
+  font-size: 0.95rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
 }
 
 @keyframes pulse {
