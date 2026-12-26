@@ -78,22 +78,19 @@ Sports fans watching live cricket expect instant score updates, contextual comme
 ## Application Screenshots
 
 ### Live Match Dashboard
-![Live Dashboard](docs/screenshots/dashboard.png)
+![Live Dashboard](screenshots/dashboard.png)
 
 ### AI Commentary
-![AI Commentary](docs/screenshots/commentary.png)
+![AI Commentary](screenshots/commentary.png)
 
 ### Match Predictions
-![Predictions](docs/screenshots/predictions.png)
+![Predictions](screenshots/predictions.png)
 
 ### Ask the Match
-![Ask the Match](docs/screenshots/ask-match.png)
+![Ask the Match](screenshots/ask-match.png)
 
 ### Fan Chat
-![Fan Chat](docs/screenshots/chat.png)
-
-### Leaderboard
-![Leaderboard](docs/screenshots/leaderboard.png)
+![Fan Chat](screenshots/chat.png)
 
 ---
 
