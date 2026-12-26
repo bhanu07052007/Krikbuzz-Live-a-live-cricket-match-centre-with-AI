@@ -26,6 +26,7 @@
 
 - [Problem Statement & Objectives](#problem-statement--objectives)
 - [Key Features](#key-features)
+- [Application Screenshots](#application-screenshots)
 - [AI vs. Internal Logic Breakdown](#ai-vs-internal-logic-breakdown)
 - [How Each Major Feature Works](#how-each-major-feature-works)
 - [Technology Stack](#technology-stack)
@@ -42,7 +43,7 @@
 - [Environment Variables](#environment-variables)
 - [Deployment Instructions (Render)](#deployment-instructions-render)
 - [Development Verification & Benchmarking](#development-verification--benchmarking)
-- [Limitations & Future Improvements](#limitations--future-improvements)
+- [Connect With Me](#connect-with-me)
 
 ---
 
@@ -71,6 +72,28 @@ Sports fans watching live cricket expect instant score updates, contextual comme
 - **Async Per-Ball AI Commentary** via a bounded-concurrency queue with retries, deduplication, backpressure fallback, and circuit breaker protection.
 - **Match-Grounded Ask the Match Assistant** answering natural-language questions strictly from persisted match data with safe fallback responses.
 - **Role-Based Authentication** using bcrypt password hashing and JWT Bearer tokens with `fan` and `admin` roles.
+
+---
+
+## Application Screenshots
+
+### Live Match Dashboard
+![Live Dashboard](docs/screenshots/dashboard.png)
+
+### AI Commentary
+![AI Commentary](docs/screenshots/commentary.png)
+
+### Match Predictions
+![Predictions](docs/screenshots/predictions.png)
+
+### Ask the Match
+![Ask the Match](docs/screenshots/ask-match.png)
+
+### Fan Chat
+![Fan Chat](docs/screenshots/chat.png)
+
+### Leaderboard
+![Leaderboard](docs/screenshots/leaderboard.png)
 
 ---
 
@@ -118,42 +141,46 @@ Live ball events are never blocked by LLM latency. After a ball is persisted and
 
 ```mermaid
 flowchart LR
-    subgraph Client["Frontend (Render Static Site)"]
-        UI["React 18 + Vite UI<br/>Scoreboard, Predictions, Chat, Ask AI"]
+    subgraph Client["Frontend - Render Static Site"]
+        UI["React 18 + Vite UI"]
     end
 
-    subgraph Server["Backend (Render Web Service)"]
-        API["Express 5 REST API<br/>(/api/*)"]
-        WS["WebSocket Server<br/>(/ws)"]
-        SIM["Ball Simulator<br/>(Internal Engine)"]
-        WP["Win Probability<br/>(Heuristic v1)"]
-        MOD["Chat Moderation<br/>& Rate Limiter"]
-        CQ["CommentaryQueue<br/>(Bounded Async)"]
-        LLM["LLMClient<br/>(Timeout + Circuit Breaker)"]
+    subgraph Server["Backend - Render Web Service"]
+        API["Express 5 REST API"]
+        WS["WebSocket Server"]
+        SIM["Internal Ball Simulator"]
+        PRED["Win Probability and Predictions"]
+        MOD["Chat Moderation and Rate Limiter"]
+        CQ["Commentary Queue"]
+        ASK["Ask the Match Service"]
+        LLM["LLM Client with Circuit Breaker"]
     end
 
     subgraph Data["Persistence"]
-        DB[("MongoDB Atlas<br/>9 Collections")]
+        DB[("MongoDB Atlas")]
     end
 
     subgraph External["Optional AI Provider"]
-        GEMINI["OpenAI-Compatible LLM API<br/>(e.g., Google Gemini)"]
+        GEMINI["OpenAI-Compatible LLM API"]
     end
 
-    UI -- "HTTPS REST (VITE_API_BASE_URL)" --> API
-    UI <-- "WSS Live Stream (VITE_WS_URL)" --> WS
-    SIM -- "1. Atomic seq + Persist Ball" --> DB
-    SIM -- "2. Broadcast after persist" --> WS
-    API <--> DB
-    WS -- "Missed-ball replay (seq > since)" --> DB
+    UI -->|"HTTPS REST"| API
+    UI <-->|"WSS Live Stream"| WS
+    SIM -->|"Persist Ball and seq"| DB
+    SIM -->|"Broadcast Ball"| WS
+    API <-->|"Read and Write"| DB
+    WS -->|"Missed-Ball Replay"| DB
     API --> MOD
-    MOD -. "Optional AI check" .-> LLM
-    WS --> WP
-    WP --> DB
+    MOD -.->|"Optional Moderation"| LLM
+    API --> PRED
+    WS --> PRED
+    PRED --> DB
     WS --> CQ
     CQ --> LLM
-    API -- "Ask the Match" --> LLM
-    LLM -. "HTTPS (when LLM_API_KEY set)" .-> GEMINI
+    API --> ASK
+    ASK --> DB
+    ASK -.->|"Optional Grounded Answer"| LLM
+    LLM -.->|"HTTPS when API key set"| GEMINI
 ```
 
 ---
@@ -451,17 +478,7 @@ This repository includes a Render Blueprint ([`render.yaml`](render.yaml)) and a
 
 ---
 
-## Limitations & Future Improvements
+## Connect With Me
 
-### Current Limitations
-- Match data comes from the internal simulator rather than an external live cricket API.
-- **Ask the Match** conversation history is kept only in frontend React state for the current session (not persisted in MongoDB).
-- Rate limiters (`chatRateLimiter`, `askRateLimiter`) are in-memory and scoped to a single backend instance.
-- Over-bucket predictions are implemented in the backend REST API, while the frontend UI currently exposes match-winner predictions only.
-
-### Future Improvements
-- **Redis Pub/Sub & shared rate limiting** for horizontal WebSocket scaling across multiple backend instances.
-- **UI controls for over-bucket predictions** (`0-5`, `6-10`, `11+`) alongside match-winner picks.
-- **Persistent Ask the Match history** linked to authenticated user accounts.
-- **AI-generated innings and match summaries** on innings transitions and completion.
-- **Optional external live cricket feed adapter** implementing the same persistence-first delivery contract as the internal simulator.
+- **LinkedIn:** [https://www.linkedin.com/in/bhanu-aravapalli/](https://www.linkedin.com/in/bhanu-aravapalli/)
+- **GitHub:** [https://github.com/bhanu07052007](https://github.com/bhanu07052007)
